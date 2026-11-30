@@ -150,3 +150,28 @@ Simple Server Action writing to the `contacts` table. No email sent yet (that's 
 - 2026-11-11: Teens BBQ flyer replaced with the site owner's supplied image: new file `public/flyers/teens-bbq-v2.jpg` (bytes unchanged from what he sent, same 1102x1427 dimensions as the old flyer), old `teens-bbq.jpg` removed, and the `flyer` path in `src/lib/events/paid-events.ts` updated. This one path feeds the /bbq page, the events listing, and the Open Graph/Twitter link-preview image, so all of them now show the new flyer. New filename (not an in-place overwrite) so WhatsApp/iMessage/etc. that cached the old `/flyers/teens-bbq.jpg` preview fetch the new image; links already sent before this change may still show the old preview in the recipient's cached thread.
 
 - 2026-11-26: Fire on Ice (`/skate`) skater price goes from $20 to $25 at 6:15 PM ET Saturday Nov 28, 2026 (site owner's request; event starts 6:30 PM). Single source of truth: `skateTicketPriceAt()`, `SKATE_DOOR_TICKET_PRICE` and `SKATE_DOOR_PRICE_STARTS_AT` in `src/lib/events/paid-event-pricing.ts`; `computePaidEventTotal` takes an optional `pricedAt`. Non-skater pass stays $7. Chai and Hebrew Adventure discounts are 15% of the current skater price (so $21.25 after the switch, $17 before). `PaidEventForm.tsx` re-checks the clock every 15 seconds so an open page flips by itself. A payment is created when the person presses pay, and the registration (`actions.ts` and `persist-paid-event-registration.ts`, which also serves the Stripe webhook and recovery route) is priced at that PaymentIntent's creation time via `getPaymentIntentPricedAt()` in `verify-event-payment.ts`, so a payment started at $20 just before 6:15 is never rejected or re-priced. Do not replace `skateTicketPriceAt()` with a plain constant. Manual admin entries after 6:15 price at $25. The old `SKATE_TICKET_PRICE` ($20) stays as the advance price. The form shows the price from the server clock (`/api/server-time`, synced on load and every minute) so a wrong device clock cannot mislead the displayed total; the server's clock decides what is charged.
+
+---
+
+## 2026-11-03 - Original payer notes (branch payer-original-notes, PREP ONLY - not deployed)
+
+New internal field `payer_note` on donations, goods_payments, and the payments
+ledger: the payer's verbatim original note (check memo line, Zelle memo, Zeffy
+comment, website note), stored SEPARATELY from `memo` (the admin's receipt
+wording). Internal/admin-only - never rendered on receipts, never emailed.
+Receipt rendering is untouched.
+
+- Migration: `supabase/migrations/0027_payer_note.sql` (columns + updated
+  `record_goods_payment_tx` + `edit_payment` whitelist). Apply before deploy.
+- Admin entry: ManualEntryForm "Original payer note (optional)" for all kinds;
+  manual-entry + zeffy-manual-entry accept `payerNote`.
+- Admin edit: EditEntryPanel field + edit-entry whitelist `payer_note`.
+- CRM details: donation and goods detail rows show "Original payer note".
+- Backwards compatible pre-migration: donation insert drops the column via
+  insertWithSchemaFallback; goods RPC retries without p_payer_note; chai
+  ledger insert falls back without payer_note (existing pattern).
+- Historical backfill (Zelle memos from bank emails, Zeffy comments, check
+  memos) is a separate reviewed step, not part of this branch.
+
+If Cursor touches entry/recording code, keep payer_note intact and out of
+receipts and emails.

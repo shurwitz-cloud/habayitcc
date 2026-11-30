@@ -10,6 +10,8 @@ export type EventRegistrationDetails = {
   fair?: { children?: unknown[] };
   womens?: { women?: number };
   couples?: { couples?: number; memberCode?: string; memberDiscount?: boolean };
+  skate?: { skaters?: number; nonSkaters?: number; memberCode?: string; memberDiscount?: boolean };
+  bbq?: { attendees?: number };
   /** Generic adults/kids for future event types */
   adults?: number;
   kids?: number;
@@ -96,6 +98,22 @@ export function parseEventPeople(row: {
     const women = Math.max(0, num(details.womens.women));
     // Headcount-only event — do not treat women as "adults" for CRM breakdowns.
     return { adults: null, kids: null, guests: women || guestFallback };
+  }
+
+  if (details?.bbq) {
+    const attendees = Math.max(0, num(details.bbq.attendees));
+    // Headcount-only event — same CRM treatment as womens.
+    return { adults: null, kids: null, guests: attendees || guestFallback };
+  }
+
+  const skate =
+    details?.skate && typeof details.skate === 'object'
+      ? (details.skate as { skaters?: unknown; nonSkaters?: unknown })
+      : null;
+  if (skate || details?.type === 'skate') {
+    // Guests = everyone attending: skaters plus non-skater entry passes.
+    const people = skate ? num(skate.skaters) + num(skate.nonSkaters) : 0;
+    return { adults: null, kids: null, guests: people || guestFallback };
   }
 
   const couples =

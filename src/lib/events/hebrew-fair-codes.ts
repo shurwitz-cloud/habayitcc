@@ -168,6 +168,35 @@ export async function verifyHebrewFairCode(
           code,
         };
       }
+
+      // A CONSUMED discount hold (paid registration, migration 0030)
+      // also makes the code unavailable. An unfinished or failed
+      // checkout (reserved rows) does NOT count as used: the
+      // payment-intent route reconciles the code's own holds against
+      // Stripe and releases the unpaid ones before claiming. Tolerates
+      // the table being absent pre-migration.
+      const { data: hold, error: holdError } = await supabase
+        .from('hebrew_fair_code_holds')
+        .select('id')
+        .eq('program_registration_id', reg.id)
+        .eq('event_id', event.id)
+        .eq('status', 'consumed')
+        .maybeSingle();
+      const holdsMissing =
+        holdError &&
+        (holdError.code === '42P01' ||
+          /does not exist|schema cache/i.test(holdError.message || ''));
+      if (holdError && !holdsMissing) {
+        console.error('[hebrew-fair-code] hold lookup failed:', holdError.message);
+      }
+      if (hold) {
+        return {
+          valid: false,
+          reason: 'already_used',
+          registrationId: reg.id,
+          code,
+        };
+      }
     }
   }
 

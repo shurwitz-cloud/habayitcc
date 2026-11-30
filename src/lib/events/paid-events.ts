@@ -3,9 +3,20 @@ export type PaidEventSlug =
   | 'rosh-hashana-family-fair'
   | 'pre-rosh-hashana-womens'
   | 'simchat-torah'
-  | 'erev-zugot';
+  | 'erev-zugot'
+  | 'fire-on-ice'
+  | 'teens-topgolf'
+  | 'chanukah-glow-party';
 
-export type PaidEventType = 'dinner' | 'family-fair' | 'womens' | 'celebration' | 'couples';
+export type PaidEventType =
+  | 'dinner'
+  | 'family-fair'
+  | 'womens'
+  | 'celebration'
+  | 'couples'
+  | 'skate'
+  | 'bbq'
+  | 'admission';
 
 export type PaidEventSponsorOption = {
   amount: number;
@@ -41,6 +52,13 @@ export interface PaidEventConfig {
   hebrewKidsFreeWithCode?: boolean;
   /** When true, HaBayit members can use a unique Chai Partner code once for a discounted first ticket. */
   memberPriceWithCode?: boolean;
+  /** Per-person price for BBQ-style and general-admission events. */
+  ticketPrice?: number;
+  /** General admission only: enable Hebrew Adventure admission-code discount. */
+  hebrewAdmissionDiscount?: boolean;
+  /** General admission: fixed Chai admission price and one-reservation cap. */
+  memberTicketPrice?: number;
+  memberPeopleLimit?: number;
   /** Preset sponsor amounts (optional add-on). */
   sponsorPresets: number[];
   /** Optional labels for donation/sponsor presets. */
@@ -165,6 +183,67 @@ export const PAID_EVENTS: PaidEventConfig[] = [
     sheetTab: 'Erev Zugot',
     capacity: 22,
   },
+  {
+    slug: 'teens-topgolf',
+    title: 'HaBayit Teens Topgolf \u2014 Chanukah Kickoff',
+    program: 'HaBayit Teens - High Schoolers',
+    month: 'Dec',
+    day: '7',
+    dateLabel: 'Monday, December 7th',
+    time: '6:00 PM',
+    startsAt: '2026-12-07T18:00:00-05:00',
+    description:
+      'HaBayit Teens hits Topgolf for a Chanukah kickoff: golf, menorah lighting, and Chanukah treats for high schoolers. $20 admission. Pick up & drop off at 10225 Panama Street.',
+    location: 'Topgolf \u2014 pick up & drop off at 10225 Panama Street',
+    flyer: '/flyers/teens-topgolf.jpg',
+    type: 'bbq',
+    peopleMode: 'people',
+    ticketPrice: 20,
+    sponsorPresets: [54, 72, 180, 360],
+    sheetTab: 'Topgolf Chanukah Kickoff',
+  },
+  {
+    slug: 'fire-on-ice',
+    title: 'Fire on Ice \u2014 Musical Havdala',
+    program: 'Community',
+    month: 'Nov',
+    day: '28',
+    dateLabel: 'Motzei Shabbat, November 28th',
+    time: '6:30 \u2013 8:00 PM',
+    startsAt: '2026-11-28T18:30:00-05:00',
+    description:
+      'Join HaBayit for Fire on Ice \u2014 a musical Havdala on the ice, with hot cocoa and a Tanya distribution in honor of 19 Kislev, the Rosh Hashana of Chassidut. $20 per skater in advance, $25 at the door.',
+    location: 'Pines Ice Arena',
+    flyer: '/flyers/fire-on-ice.jpg',
+    type: 'skate',
+    peopleMode: 'people',
+    memberPriceWithCode: true,
+    sponsorPresets: [54, 72, 180, 360],
+    sheetTab: 'Fire on Ice',
+  },
+  {
+    slug: 'chanukah-glow-party',
+    title: 'Chanukah Glow Party',
+    program: 'HaBayit - Middle Schoolers',
+    month: 'Dec',
+    day: '9',
+    dateLabel: 'Wednesday, December 9th',
+    time: '6:30 PM',
+    startsAt: '2026-12-09T18:30:00-05:00',
+    description: 'A Chanukah Glow Party for middle schoolers. $15 admission.',
+    location: '3007 Bogota Ave',
+    flyer: '/flyers/chanukah-glow-party.jpg',
+    type: 'admission',
+    peopleMode: 'people',
+    ticketPrice: 15,
+    memberPriceWithCode: true,
+    // Owner voice note, Nov 18: fixed partner price, two kids, one reservation.
+    hebrewAdmissionDiscount: false,
+    memberTicketPrice: 10,
+    memberPeopleLimit: 2,
+    sponsorPresets: [54, 72, 180, 360],
+    sheetTab: 'Chanukah Glow Party',
+  },
 ];
 
 /** Shared events workbook — one tab per event. */
@@ -181,6 +260,9 @@ export function paidEventRegisterPath(slug: PaidEventSlug): string {
 export function paidEventSharePath(event: PaidEventConfig): string {
   if (event.slug === 'simchat-torah') return '/st';
   if (event.slug === 'erev-zugot') return '/zugot';
+  if (event.slug === 'fire-on-ice') return '/skate';
+  if (event.slug === 'teens-topgolf') return '/topgolf';
+  if (event.slug === 'chanukah-glow-party') return '/glow';
   return paidEventRegisterPath(event.slug);
 }
 

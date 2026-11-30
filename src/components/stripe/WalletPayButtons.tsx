@@ -6,6 +6,11 @@ import {
   useElements,
   useStripe,
 } from '@stripe/react-stripe-js';
+import {
+  isApplePaySessionAbort,
+  isWithinAbortWatchWindow,
+  WALLET_ABORT_FALLBACK_MESSAGE,
+} from '@/lib/events/wallet-availability';
 import type {
   StripeExpressCheckoutElementConfirmEvent,
   StripeExpressCheckoutElementClickEvent,
@@ -18,6 +23,8 @@ export interface WalletPayButtonsProps {
   /** Shown as the line item in the wallet sheet. */
   label: string;
   disabled?: boolean;
+  /** Temporarily disable Apple Pay for a specific checkout without affecting other wallets. */
+  applePayEnabled?: boolean;
   /** Donate vs checkout button label style. */
   buttonVariant?: 'donate' | 'checkout';
   /** Monthly gifts need Apple Pay recurring payment metadata. */
@@ -42,6 +49,7 @@ export function WalletPayButtons({
   amountCents,
   label,
   disabled = false,
+  applePayEnabled = true,
   buttonVariant = 'checkout',
   recurringMonthly = false,
   onBeforeOpen,
@@ -52,6 +60,19 @@ export function WalletPayButtons({
   const stripe = useStripe();
   const elements = useElements();
   const [visible, setVisible] = useState(false);
+
+  // Watchdog: surface the silent Apple Pay session-start abort (stripe-js #909).
+  const lastWalletClickRef = useRef<number | null>(null);
+  useEffect(() => {
+    const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+      if (!isApplePaySessionAbort(ev.reason)) return;
+      if (!isWithinAbortWatchWindow(lastWalletClickRef.current, Date.now())) return;
+      onErrorRef.current?.(WALLET_ABORT_FALLBACK_MESSAGE);
+    };
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onBeforeOpenRef = useRef(onBeforeOpen);
   const createClientSecretRef = useRef(createClientSecret);
@@ -95,6 +116,7 @@ export function WalletPayButtons({
   };
 
   const handleClick = (event: StripeExpressCheckoutElementClickEvent) => {
+    lastWalletClickRef.current = Date.now();
     try {
       onBeforeOpenRef.current?.();
       event.resolve({
@@ -185,7 +207,7 @@ export function WalletPayButtons({
             paymentMethods: {
               // Always show wallets on supported devices so the button is visible
               // even before a card is saved in Wallet (user can still add one).
-              applePay: 'always',
+              applePay: applePayEnabled ? 'always' : 'never',
               googlePay: 'always',
               link: 'auto',
               paypal: 'never',

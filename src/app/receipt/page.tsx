@@ -110,8 +110,8 @@ export default async function ReceiptPage({
     !!qpqDescription && !Number.isNaN(qpqFmv) && !Number.isNaN(qpqDeductible);
   const line: ReceiptLine = {
     date: dates.short,
-    memo,
-    method,
+    memo: correction?.content?.memo ?? memo,
+    method: correction?.content?.method ?? method,
     amount: hasQpq ? qpqDeductible : Number.isNaN(amount) ? 0 : amount,
     goodsDescription: hasQpq ? qpqDescription : undefined,
     goodsFmv: hasQpq ? qpqFmv : undefined,
@@ -119,7 +119,7 @@ export default async function ReceiptPage({
 
   return (
     <ReceiptDocument
-      name={name}
+      name={correction?.content?.name ?? name}
       lines={[line]}
       letterDate={dates.long}
       variant="single"

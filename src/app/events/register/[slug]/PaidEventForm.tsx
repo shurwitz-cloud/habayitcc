@@ -1,15 +1,25 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Elements, useStripe, useElements, CardElement } from '@stripe/react-stripe-js';
 import type { StripeCardElementOptions } from '@stripe/stripe-js';
 import { stripePromise } from '@/lib/stripe/client';
 import { WalletPayButtons } from '@/components/stripe/WalletPayButtons';
+import {
+  IDENTITY_VALIDATION_MESSAGE,
+  walletErrorDisplay,
+  walletErrorFocusTarget,
+} from '@/lib/events/wallet-error';
 import { eventUsesAdultsKids, type PaidEventConfig } from '@/lib/events/paid-events';
 import {
   computePaidEventTotal,
   COUPLES_MEMBER_TICKET_PRICE,
   COUPLES_TICKET_PRICE,
+  BBQ_TICKET_PRICE,
+  SKATE_TICKET_PRICE,
+  SKATE_DOOR_TICKET_PRICE,
+  skateTicketPriceAt,
+  SKATE_NON_SKATER_PRICE,
   DINNER_ADULT_PRICE,
   DINNER_CHILD_PRICE,
   FAIR_CHILD_PRICE,
@@ -19,6 +29,7 @@ import {
 } from '@/lib/events/paid-event-pricing';
 import {
   submitPaidEventRegistration,
+  verifyBbqStaffCodeAction,
   verifyHaBayitMemberCodeAction,
   verifyHebrewFairCodeAction,
 } from './actions';
@@ -63,6 +74,44 @@ function PaidEventFormInner({
   event: PaidEventConfig;
   onAmountCentsChange: (cents: number) => void;
 }) {
+  const admission = event.type === 'admission';
+  // Price follows the SERVER clock, so a wrong device clock cannot show the
+  // wrong skate price. The page re-checks every 15 seconds and re-syncs with
+  // the server every minute, so a page left open flips at 6:15 PM by itself.
+  const [localNowMs, setLocalNowMs] = useState(() => Date.now());
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setLocalNowMs(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    if (event.type !== 'skate') return;
+    let cancelled = false;
+    const sync = async () => {
+      try {
+        const t0 = Date.now();
+        const res = await fetch('/api/server-time', { cache: 'no-store' });
+        const data = (await res.json()) as { now?: number };
+        const t1 = Date.now();
+        if (!cancelled && res.ok && typeof data.now === 'number') {
+          setClockOffsetMs(data.now - (t0 + t1) / 2);
+        }
+      } catch {
+        // Keep the last offset; the server still decides the charged price.
+      }
+    };
+    void sync();
+    const id = setInterval(sync, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [event.type]);
+  const nowMs = localNowMs + clockOffsetMs;
+  const skatePrice = skateTicketPriceAt(new Date(nowMs));
+  const doorPriceActive = skatePrice === SKATE_DOOR_TICKET_PRICE;
+  const admissionPrice = admission ? (event.ticketPrice ?? 15) : skatePrice;
+  const allowHa = event.type === 'skate' || (admission && event.hebrewAdmissionDiscount === true);
   const stripe = useStripe();
   const elements = useElements();
 
@@ -74,15 +123,34 @@ function PaidEventFormInner({
   const [adults, setAdults] = useState(1);
   const [kids, setKids] = useState(0);
   const [women, setWomen] = useState(1);
+  const [bbqAttendees, setBbqAttendees] = useState(1);
+  const [staffCodeOpen, setStaffCodeOpen] = useState(false);
+  const [staffCode, setStaffCode] = useState('');
+  const [staffCodeStatus, setStaffCodeStatus] = useState<
+    'valid' | 'invalid' | 'checking' | null
+  >(null);
+  const [staffCodeReason, setStaffCodeReason] = useState<string | null>(null);
+  const bbqTicketPrice = event.ticketPrice ?? BBQ_TICKET_PRICE;
   const [couples, setCouples] = useState(1);
+  const [skaters, setSkaters] = useState(1);
+  const [nonSkaters, setNonSkaters] = useState(0);
   const [habayitMember, setHabayitMember] = useState(false);
   const [memberCode, setMemberCode] = useState('');
   const [memberCodeStatus, setMemberCodeStatus] = useState<'valid' | 'invalid' | 'checking' | null>(
     null,
   );
+  const [memberCodeReason, setMemberCodeReason] = useState<string | null>(null);
+  const [memberPeopleRemaining, setMemberPeopleRemaining] = useState<number | null>(null);
   const [fairChildCount, setFairChildCount] = useState(1);
   const [hebrewStudent, setHebrewStudent] = useState(false);
   const [hebrewCodes, setHebrewCodes] = useState<string[]>(['']);
+  const [haDiscount, setHaDiscount] = useState(false);
+  const [haCodes, setHaCodes] = useState<string[]>(['']);
+  const [haCodeStatus, setHaCodeStatus] = useState<
+    Record<number, 'valid' | 'invalid' | 'checking'>
+  >({});
+  const [haCodeReasons, setHaCodeReasons] = useState<Record<number, string>>({});
+  const [codeHelpOpen, setCodeHelpOpen] = useState(false);
   const [fairCodeStatus, setFairCodeStatus] = useState<Record<number, 'valid' | 'invalid' | 'checking'>>({});
 
   const [sponsorPreset, setSponsorPreset] = useState<number | 'other' | 'none' | null>(null);
@@ -91,6 +159,8 @@ function PaidEventFormInner({
 
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');
+  const [walletError, setWalletError] = useState('');
+  const walletErrorRef = useRef<HTMLDivElement>(null);
   const [submitted, setSubmitted] = useState(false);
   const [receiptUrl, setReceiptUrl] = useState('');
   /** After Stripe succeeds, keep the PI so a failed CRM save can retry without recharging. */
@@ -131,6 +201,63 @@ function PaidEventFormInner({
     [event.type, couples, habayitMember, memberCode, memberCodeStatus],
   );
 
+  // Discounts never stack: when a Chai member discount is applied, the
+  // Hebrew Adventure discount is unavailable for this whole
+  // registration (the larger discount wins) and codes are not used.
+  const chaiApplied = habayitMember && memberCodeStatus === 'valid';
+  const haDiscountable = allowHa && !chaiApplied ? skaters : 0;
+  const appliedHaCodes = useMemo(
+    () =>
+      haDiscount
+        ? haCodes
+            .map((code, i) => ({ code: code.trim().toUpperCase(), i }))
+            .filter(({ code, i }) => code && haCodeStatus[i] === 'valid')
+            .map(({ code }) => code)
+            .slice(0, haDiscountable)
+        : [],
+    [haDiscount, haCodes, haCodeStatus, haDiscountable],
+  );
+
+  const bbqData = useMemo(
+    () =>
+      event.type === 'bbq'
+        ? {
+            attendees: bbqAttendees,
+            staffCode: staffCodeStatus === 'valid' ? staffCode.trim() : undefined,
+            staffFree: staffCodeStatus === 'valid',
+          }
+        : undefined,
+    [event.type, bbqAttendees, staffCode, staffCodeStatus],
+  );
+
+  const skateData = useMemo(
+    () =>
+      (event.type === 'skate' || event.type === 'admission')
+        ? {
+            skaters,
+            nonSkaters,
+            memberCode: habayitMember ? memberCode : '',
+            memberDiscount: habayitMember && memberCodeStatus === 'valid',
+            memberPeople:
+              habayitMember && memberCodeStatus === 'valid'
+                ? (memberPeopleRemaining ?? skaters + nonSkaters)
+                : undefined,
+            haCodes: appliedHaCodes,
+            haDiscountedSkaters: appliedHaCodes.length,
+          }
+        : undefined,
+    [
+      event.type,
+      skaters,
+      nonSkaters,
+      habayitMember,
+      memberCode,
+      memberCodeStatus,
+      memberPeopleRemaining,
+      appliedHaCodes,
+    ],
+  );
+
   const pricing = useMemo(
     () =>
       computePaidEventTotal({
@@ -140,10 +267,14 @@ function PaidEventFormInner({
         fairFreeChildIndices,
         womens: event.type === 'womens' ? { women } : undefined,
         couples: couplesData,
+        skate: skateData,
+        bbq: bbqData,
         sponsorAmount,
         coverFee,
+        pricedAt: new Date(nowMs),
       }),
     [
+      nowMs,
       event,
       adults,
       kids,
@@ -151,6 +282,8 @@ function PaidEventFormInner({
       fairChildren,
       fairFreeChildIndices,
       couplesData,
+      skateData,
+      bbqData,
       sponsorAmount,
       coverFee,
     ]
@@ -160,6 +293,26 @@ function PaidEventFormInner({
     const cents = totalToCents(pricing.total);
     onAmountCentsChange(cents > 0 ? cents : 100);
   }, [pricing.total, onAmountCentsChange]);
+
+  // Re-verify the member code (debounced) whenever the code or any
+  // identity field changes - identity matching depends on the current
+  // name/email/phone, so a result based on earlier (or empty) details
+  // must not stick. One call per typing pause, not per keystroke.
+  useEffect(() => {
+    if (!habayitMember) return;
+    if (!memberCode.trim()) {
+      memberCodeVerifySeq.current += 1;
+      setMemberCodeStatus(null);
+      setMemberCodeReason(null);
+      setMemberPeopleRemaining(null);
+      return;
+    }
+    const t = setTimeout(() => {
+      void verifyMemberCode(memberCode);
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [habayitMember, memberCode, firstName, lastName, email, phone]);
 
   async function verifyFairCode(index: number, code: string) {
     if (!code.trim()) {
@@ -192,15 +345,137 @@ function PaidEventFormInner({
     void verifyFairCode(index, code);
   }
 
-  async function verifyMemberCode(code: string) {
-    if (!code.trim()) {
-      setMemberCodeStatus(null);
+  const memberCodeVerifySeq = useRef(0);
+
+  // Live-verify the staff code (debounced). Neutral UX: the site never
+  // says who these codes are for.
+  useEffect(() => {
+    if (event.type !== 'bbq' || !staffCodeOpen) return;
+    if (!staffCode.trim()) {
+      setStaffCodeStatus(null);
+      setStaffCodeReason(null);
       return;
     }
-    setMemberCodeStatus('checking');
-    const result = await verifyHaBayitMemberCodeAction(code, event.slug);
-    setMemberCodeStatus(result.valid ? 'valid' : 'invalid');
+    const t = setTimeout(() => {
+      void verifyStaffCode(staffCode);
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffCode, staffCodeOpen, event.type]);
+
+  const staffCodeVerifySeq = useRef(0);
+
+  async function verifyStaffCode(code: string) {
+    if (code.trim().length < 6) {
+      staffCodeVerifySeq.current += 1;
+      setStaffCodeStatus(null);
+      setStaffCodeReason(null);
+      return;
+    }
+    const seq = ++staffCodeVerifySeq.current;
+    setStaffCodeStatus('checking');
+    setStaffCodeReason(null);
+    const result = await verifyBbqStaffCodeAction(code, event.slug);
+    if (seq !== staffCodeVerifySeq.current) return;
+    setStaffCodeStatus(result.valid ? 'valid' : 'invalid');
+    setStaffCodeReason(result.valid ? null : result.reason || null);
   }
+
+  async function verifyMemberCode(code: string) {
+    const normalized = code.trim().toUpperCase().replace(/\s+/g, '');
+    if (normalized.length < 4) {
+      memberCodeVerifySeq.current += 1;
+      setMemberCodeStatus(null);
+      setMemberCodeReason(null);
+      setMemberPeopleRemaining(null);
+      return;
+    }
+    const seq = ++memberCodeVerifySeq.current;
+    setMemberCodeStatus('checking');
+    setMemberCodeReason(null);
+    const result = await verifyHaBayitMemberCodeAction(code, event.slug, {
+      firstName,
+      lastName,
+      email,
+      phone,
+    });
+    // A newer verification (code or identity changed) owns the state.
+    if (seq !== memberCodeVerifySeq.current) return;
+    setMemberCodeStatus(result.valid ? 'valid' : 'invalid');
+    setMemberCodeReason(result.valid ? null : result.reason || null);
+    setMemberPeopleRemaining(result.valid ? (result.remainingPeople ?? null) : null);
+  }
+
+  const haCodeVerifySeq = useRef<Record<number, number>>({});
+
+  async function verifyHaCode(index: number, code: string) {
+    const normalized = code.trim().toUpperCase();
+    const duplicate = haCodes.some((c, i) => i !== index && c.trim().toUpperCase() === normalized);
+    if (duplicate) {
+      setHaCodeStatus((s) => ({ ...s, [index]: 'invalid' }));
+      setHaCodeReasons((s) => ({ ...s, [index]: 'Each code can only discount one skater.' }));
+      return;
+    }
+    const seq = (haCodeVerifySeq.current[index] ?? 0) + 1;
+    haCodeVerifySeq.current[index] = seq;
+    setHaCodeStatus((s) => ({ ...s, [index]: 'checking' }));
+    setHaCodeReasons((s) => {
+      const next = { ...s };
+      delete next[index];
+      return next;
+    });
+    const result = await verifyHebrewFairCodeAction(code, event.slug);
+    if (haCodeVerifySeq.current[index] !== seq) return;
+    setHaCodeStatus((s) => ({ ...s, [index]: result.valid ? 'valid' : 'invalid' }));
+    if (!result.valid) {
+      const reason =
+        result.reason === 'already_used'
+          ? 'This code was already used for this event.'
+          : result.reason === 'not_eligible'
+            ? 'This code is not active.'
+            : 'Code not recognized, not active, or already used for this event.';
+      setHaCodeReasons((s) => ({ ...s, [index]: reason }));
+    }
+  }
+
+  // Re-verify HA codes (debounced) as they change - one call per
+  // typing pause, not per keystroke.
+  useEffect(() => {
+    if (!haDiscount) return;
+    const t = setTimeout(() => {
+      haCodes.forEach((code, i) => {
+        if (code.trim()) void verifyHaCode(i, code);
+      });
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [haDiscount, haCodes, event.slug]);
+
+  function updateHaCode(index: number, code: string) {
+    setHaCodes((prev) => {
+      const next = [...prev];
+      next[index] = code;
+      return next;
+    });
+  }
+
+  function addHaCodeField() {
+    setHaCodes((prev) => (prev.length >= haDiscountable ? prev : [...prev, '']));
+  }
+
+  // Code helper modal: close on Escape, lock background scroll.
+  useEffect(() => {
+    if (!codeHelpOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCodeHelpOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [codeHelpOpen]);
 
   function addHebrewCodeField() {
     setHebrewCodes((prev) => {
@@ -223,7 +498,7 @@ function PaidEventFormInner({
 
   function validateRegistrationFields(): string | null {
     if (!firstName.trim() || !lastName.trim() || !email.trim() || !phone.trim()) {
-      return 'Please fill in all required fields.';
+      return IDENTITY_VALIDATION_MESSAGE;
     }
     if (eventUsesAdultsKids(event) && adults + kids < 1) {
       return 'Please enter at least one adult or child.';
@@ -242,15 +517,43 @@ function PaidEventFormInner({
     if (event.type === 'womens' && women < 1) {
       return 'Please enter how many women are attending.';
     }
+    if (event.type === 'bbq' && bbqAttendees < 1) {
+      return 'Please enter how many people are attending.';
+    }
+    if (event.type === 'bbq' && staffCodeOpen && staffCode.trim()) {
+      if (staffCodeStatus === 'checking') {
+        return 'Please wait while we check your code.';
+      }
+      if (staffCodeStatus !== 'valid') {
+        return 'Please enter a valid code, or clear it to continue without one.';
+      }
+    }
     if (event.type === 'couples' && couples < 1) {
       return 'Please add at least one couple.';
     }
-    if (event.type === 'couples' && habayitMember) {
+    if ((event.type === 'skate' || event.type === 'admission') && skaters + nonSkaters < 1) {
+      return 'Please add at least one ticket.';
+    }
+    if ((event.type === 'couples' || (event.type === 'skate' || event.type === 'admission')) && habayitMember) {
       if (!memberCode.trim()) {
         return 'Please enter your Chai Partner code.';
       }
       if (memberCodeStatus !== 'valid') {
         return 'Please enter a valid Chai Partner code.';
+      }
+    }
+    if (allowHa && haDiscount && haDiscountable > 0) {
+      if (!haCodes[0]?.trim()) {
+        return 'Please enter a Hebrew Adventure code.';
+      }
+      for (let i = 0; i < Math.min(haCodes.length, haDiscountable); i++) {
+        const code = haCodes[i]?.trim();
+        if (!code) {
+          return `Please enter a Hebrew Adventure code for skater ${i + 1}.`;
+        }
+        if (haCodeStatus[i] !== 'valid') {
+          return `Please enter a valid Hebrew Adventure code for skater ${i + 1}.`;
+        }
       }
     }
     if (event.type === 'family-fair' && hebrewStudent) {
@@ -277,6 +580,7 @@ function PaidEventFormInner({
   }
 
   const handleWalletBeforeOpen = useCallback(() => {
+    setWalletError('');
     const validationError = validateRegistrationFields();
     if (validationError) throw new Error(validationError);
     if (totalToCents(pricing.total) < 100) throw new Error('Nothing to pay.');
@@ -291,7 +595,10 @@ function PaidEventFormInner({
     kids,
     fairChildCount,
     women,
+    bbqAttendees,
     couples,
+    skaters,
+    nonSkaters,
     habayitMember,
     memberCode,
     memberCodeStatus,
@@ -312,6 +619,7 @@ function PaidEventFormInner({
 
     setProcessing(true);
     setError('');
+    setWalletError('');
 
     const res = await fetch('/api/stripe/event-payment-intent', {
       method: 'POST',
@@ -331,6 +639,8 @@ function PaidEventFormInner({
         fair: event.type === 'family-fair' ? { children: fairChildren } : undefined,
         womens: event.type === 'womens' ? { women } : undefined,
         couples: couplesData,
+        skate: skateData,
+        bbq: bbqData,
       }),
     });
 
@@ -359,6 +669,8 @@ function PaidEventFormInner({
     fairChildren,
     women,
     couplesData,
+    skateData,
+    bbqData,
     fairChildCount,
     hebrewStudent,
     hebrewCodes,
@@ -368,6 +680,7 @@ function PaidEventFormInner({
   const handleWalletSucceeded = useCallback(
     async (paymentIntentId: string) => {
       try {
+        setWalletError('');
         setPaidIntentId(paymentIntentId);
 
         const result = await submitPaidEventRegistration({
@@ -385,6 +698,8 @@ function PaidEventFormInner({
           fair: event.type === 'family-fair' ? { children: fairChildren } : undefined,
           womens: event.type === 'womens' ? { women } : undefined,
           couples: couplesData,
+          skate: skateData,
+          bbq: bbqData,
         });
 
         if (!result.success) {
@@ -392,6 +707,20 @@ function PaidEventFormInner({
         }
         if (result.receiptUrl) setReceiptUrl(result.receiptUrl);
         setSubmitted(true);
+      } catch (err) {
+        // The wallet section (with its wallet-local error block) unmounted
+        // when the payment succeeded, so this failure must surface in the
+        // form-level error block: it carries the "card already charged, you
+        // will not be charged again" recovery note and pairs with the
+        // "Finish registration (no extra charge)" submit button. Set it
+        // directly here and swallow the error - the caller's catch would
+        // route it to the now-invisible wallet-local block (and report
+        // paymentFailed for a payment that succeeded).
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Registration failed. Please try again.'
+        );
       } finally {
         setProcessing(false);
       }
@@ -411,13 +740,37 @@ function PaidEventFormInner({
       fairChildren,
       women,
       couplesData,
+      skateData,
+      bbqData,
     ]
   );
 
-  const handleWalletError = useCallback((message: string) => {
-    setError(message);
-    setProcessing(false);
-  }, []);
+  const handleWalletError = useCallback(
+    (message: string) => {
+      setWalletError(message);
+      setProcessing(false);
+      const targetId = walletErrorFocusTarget(message, {
+        firstName,
+        lastName,
+        email,
+        phone,
+      });
+      // Wait a tick so the error block exists before scrolling to it.
+      setTimeout(() => {
+        if (targetId) {
+          const field = document.getElementById(targetId);
+          field?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          field?.focus();
+        } else {
+          walletErrorRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+          });
+        }
+      }, 50);
+    },
+    [firstName, lastName, email, phone]
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -464,6 +817,8 @@ function PaidEventFormInner({
               fair: event.type === 'family-fair' ? { children: fairChildren } : undefined,
               womens: event.type === 'womens' ? { women } : undefined,
               couples: couplesData,
+              skate: skateData,
+              bbq: bbqData,
             }),
           });
 
@@ -520,6 +875,8 @@ function PaidEventFormInner({
         fair: event.type === 'family-fair' ? { children: fairChildren } : undefined,
         womens: event.type === 'womens' ? { women } : undefined,
         couples: couplesData,
+        skate: skateData,
+        bbq: bbqData,
       });
 
       if (!result.success) {
@@ -560,19 +917,19 @@ function PaidEventFormInner({
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="grid grid-cols-2 gap-4">
         <Field label="First Name" required>
-          <input value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
+          <input id="reg-first-name" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
         </Field>
         <Field label="Last Name" required>
-          <input value={lastName} onChange={(e) => setLastName(e.target.value)} required />
+          <input id="reg-last-name" value={lastName} onChange={(e) => setLastName(e.target.value)} required />
         </Field>
       </div>
 
       <div className="grid grid-cols-2 gap-4">
         <Field label="Email" required>
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <input id="reg-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </Field>
         <Field label="Phone" required>
-          <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+          <input id="reg-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required />
         </Field>
       </div>
 
@@ -690,6 +1047,52 @@ function PaidEventFormInner({
         </div>
       )}
 
+      {event.type === 'bbq' && (
+        <div className="space-y-3 border-t border-line pt-5">
+          <StepperField
+            label={`Attendees — $${bbqTicketPrice} each`}
+            value={bbqAttendees}
+            onChange={setBbqAttendees}
+            min={1}
+            required
+          />
+          {!staffCodeOpen ? (
+            <button
+              type="button"
+              onClick={() => setStaffCodeOpen(true)}
+              className="text-[0.85rem] text-gold font-bold underline underline-offset-2 hover:text-navy"
+            >
+              Have a HaBayit gift card?
+            </button>
+          ) : (
+            <div className="space-y-1.5">
+              <input
+                value={staffCode}
+                onChange={(e) => setStaffCode(e.target.value)}
+                placeholder="Enter gift card"
+                autoComplete="off"
+                className="w-full"
+              />
+              {staffCodeStatus === 'checking' && (
+                <p className="text-[0.8rem] text-muted">Checking code…</p>
+              )}
+              {staffCodeStatus === 'valid' && (
+                <p className="text-[0.8rem] text-green-700 font-bold">Gift card applied.</p>
+              )}
+              {staffCodeStatus === 'invalid' && (
+                <p className="text-[0.8rem] text-red-700">
+                  {staffCodeReason === 'already_used'
+                    ? 'This code was already used.'
+                    : staffCodeReason && staffCodeReason !== 'invalid'
+                      ? staffCodeReason
+                      : 'This code is not valid.'}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {event.type === 'couples' && (
         <div className="space-y-4 border-t border-line pt-5">
           <p className="text-[0.78rem] font-bold uppercase tracking-wide text-gold">Tickets</p>
@@ -723,11 +1126,7 @@ function PaidEventFormInner({
               <Field label="Chai Partner code">
                 <input
                   value={memberCode}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setMemberCode(value);
-                    void verifyMemberCode(value);
-                  }}
+                  onChange={(e) => setMemberCode(e.target.value)}
                   placeholder="HABAYIT-XXXXXX"
                   className="uppercase"
                 />
@@ -740,11 +1139,153 @@ function PaidEventFormInner({
               )}
               {memberCodeStatus === 'invalid' && (
                 <p className="text-[0.8rem] text-red-700">
-                  Code not recognized, not active, or already used for this event.
+                  {memberCodeReason || 'Code not recognized, not active, or already used for this event.'}
                 </p>
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {(event.type === 'skate' || event.type === 'admission') && (
+        <div className="space-y-4 border-t border-line pt-5">
+          <p className="text-[0.78rem] font-bold uppercase tracking-wide text-gold">Tickets</p>
+          <StepperField
+            label={admission ? `Admission - $${admissionPrice} each` : `$${skatePrice} Per Skater`}
+            value={skaters}
+            onChange={setSkaters}
+            min={0}
+            required
+          />
+          {!admission && (<>
+          <p className="text-[0.82rem] text-muted">
+            {doorPriceActive
+              ? 'Door price now in effect.'
+              : `Advance online price. $${SKATE_DOOR_TICKET_PRICE} per skater at the door.`}
+          </p>
+          <StepperField
+            label={`$${SKATE_NON_SKATER_PRICE} Entry pass for non-skaters`}
+            value={nonSkaters}
+            onChange={setNonSkaters}
+            min={0}
+          />
+          </>)}
+          <button
+            type="button"
+            onClick={() => {
+              const next = !habayitMember;
+              setHabayitMember(next);
+              if (!next) {
+                setMemberCode('');
+                setMemberCodeStatus(null);
+              }
+            }}
+            className={`w-full text-left px-4 py-3.5 rounded-xl border font-extrabold text-[1.02rem] transition-colors ${
+              habayitMember
+                ? 'bg-gold text-white border-gold'
+                : 'bg-white text-navy border-gold hover:bg-[#fbf6ea]'
+            }`}
+          >
+            {admission ? `$${event.memberTicketPrice ?? 10} for HaBayit Chai partners` : '15% off for HaBayit Chai members'}
+          </button>
+          {habayitMember && (
+            <div className="space-y-1.5">
+              <Field label="Chai Partner code">
+                <input
+                  value={memberCode}
+                  onChange={(e) => setMemberCode(e.target.value)}
+                  placeholder="HABAYIT-XXXXXX"
+                  className="uppercase"
+                />
+              </Field>
+              {memberCodeStatus === 'checking' && (
+                <p className="text-[0.8rem] text-muted">Checking code…</p>
+              )}
+              {memberCodeStatus === 'valid' && (
+                <p className="text-[0.8rem] text-green-700 font-semibold">Code confirmed</p>
+              )}
+              {memberCodeStatus === 'invalid' && (
+                <p className="text-[0.8rem] text-red-700">
+                  {memberCodeReason || 'Code not recognized, not active, or already used for this event.'}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {allowHa && (
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !haDiscount;
+              setHaDiscount(next);
+              if (!next) {
+                setHaCodes(['']);
+                setHaCodeStatus({});
+                setHaCodeReasons({});
+              }
+            }}
+            className={`w-full text-left px-4 py-3.5 rounded-xl border font-extrabold text-[1.02rem] transition-colors ${
+              haDiscount
+                ? 'bg-gold text-white border-gold'
+                : 'bg-white text-navy border-gold hover:bg-[#fbf6ea]'
+            }`}
+          >
+            15% off with a Hebrew Adventure code
+          </button>
+          {haDiscount && haDiscountable === 0 && (
+            <p className="text-[0.85rem] text-muted">
+              Your Chai member discount gives you a bigger saving, so a Hebrew Adventure code
+              can&apos;t be combined with it and will not be used.
+            </p>
+          )}
+          {haDiscount && haDiscountable > 0 && (
+            <div className="space-y-3">
+              {haCodes.slice(0, haDiscountable).map((code, i) => (
+                <div className="space-y-1.5" key={i}>
+                  <Field label={i === 0 ? 'Hebrew Adventure code' : `Hebrew Adventure code ${i + 1}`}>
+                    <input
+                      value={code}
+                      onChange={(e) => updateHaCode(i, e.target.value)}
+                      placeholder="HA-XXXXXX"
+                      className="uppercase"
+                    />
+                  </Field>
+                  {haCodeStatus[i] === 'checking' && (
+                    <p className="text-[0.8rem] text-muted">Checking code…</p>
+                  )}
+                  {haCodeStatus[i] === 'valid' && (
+                    <p className="text-[0.8rem] text-green-700 font-semibold">
+                      Code confirmed - 15% off one {admission ? 'admission' : 'skater'}
+                    </p>
+                  )}
+                  {haCodeStatus[i] === 'invalid' && (
+                    <p className="text-[0.8rem] text-red-700">
+                      {haCodeReasons[i] || 'Code not recognized, not active, or already used for this event.'}
+                    </p>
+                  )}
+                </div>
+              ))}
+              {haCodes.length < haDiscountable && (
+                <button
+                  type="button"
+                  onClick={addHaCodeField}
+                  className="text-[0.85rem] font-semibold text-gold hover:text-navy"
+                >
+                  Add another Hebrew Adventure code
+                </button>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setCodeHelpOpen(true)}
+            className="text-[0.8rem] text-muted underline underline-offset-2 hover:text-navy"
+          >
+            Need help finding your code?
+          </button>
         </div>
       )}
 
@@ -762,7 +1303,41 @@ function PaidEventFormInner({
 
       <div className="border-t border-line pt-5 space-y-3">
         <p className="text-[0.78rem] font-bold uppercase tracking-wide text-gold">Order Summary</p>
-        {pricing.ticketSubtotal > 0 && <SummaryLine label="Tickets" amount={pricing.ticketSubtotal} />}
+        {(event.type === 'skate' || event.type === 'admission') ? (
+          <>
+            {skaters > 0 && (
+              <SummaryLine
+                label={admission ? `Admission (${skaters})` : "Skater tickets"}
+                amount={(pricing.skateLines ?? []).reduce((sum, l) => sum + l.price, 0)}
+              />
+            )}
+            {nonSkaters > 0 && (
+              <SummaryLine
+                label={`Non-skater entry passes (${nonSkaters})`}
+                amount={(pricing.skatePassLines ?? []).reduce((sum, l) => sum + l.price, 0)}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            {event.type === 'bbq' && bbqData?.staffFree ? (
+              <SummaryLine label="Tickets" amount={bbqAttendees * bbqTicketPrice} />
+            ) : (
+              pricing.ticketSubtotal > 0 && (
+                <SummaryLine label="Tickets" amount={pricing.ticketSubtotal} />
+              )
+            )}
+            {event.type === 'bbq' && bbqData?.staffFree && (
+              <div className="flex justify-between text-[0.92rem] text-green-700">
+                <span>Gift card applied</span>
+                <span>
+                  -$
+                  {Math.min(bbqTicketPrice, bbqAttendees * bbqTicketPrice).toFixed(2)}
+                </span>
+              </div>
+            )}
+          </>
+        )}
         {pricing.sponsorAmount > 0 && (
           <SummaryLine
             label={event.requireDonationChoice ? 'Donation' : 'Sponsorship'}
@@ -796,11 +1371,22 @@ function PaidEventFormInner({
             label={event.title}
             disabled={processing || !stripe}
             buttonVariant="checkout"
+            applePayEnabled={false}
             onBeforeOpen={handleWalletBeforeOpen}
             createClientSecret={handleWalletCreateSecret}
             onPaymentSucceeded={handleWalletSucceeded}
             onError={handleWalletError}
           />
+
+          {walletError ? (
+            <div
+              ref={walletErrorRef}
+              role="alert"
+              className="bg-[#fdecea] border border-[#f3c4c0] text-red-700 rounded-2xl px-5 py-3.5 text-[0.9rem]"
+            >
+              {walletErrorDisplay(walletError)}
+            </div>
+          ) : null}
 
           <Field label="Card Details" required>
             <div className="border border-line rounded-xl px-4 py-3.5 bg-white">
@@ -841,6 +1427,40 @@ function PaidEventFormInner({
               ? `Register & Pay $${pricing.total.toFixed(2)}`
               : 'Complete Registration'}
       </button>
+
+      {codeHelpOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Finding your code"
+          onClick={() => setCodeHelpOpen(false)}
+        >
+          <div className="absolute inset-0 bg-navy/60" />
+          <div
+            className="relative bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[1.15rem] font-bold text-navy">Find your code in your email</h3>
+            <p className="text-[0.92rem] text-muted leading-relaxed">
+              <strong className="text-navy">Chai Partner code:</strong> search your email for{' '}
+              <strong>Chai HaBayit &quot;Access code&quot;</strong>
+            </p>
+            <p className="text-[0.92rem] text-muted leading-relaxed">
+              <strong className="text-navy">Hebrew Adventure code:</strong> search your email for{' '}
+              <strong>&quot;Hebrew Adventure Event Code&quot;</strong>
+            </p>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setCodeHelpOpen(false)}
+              className="w-full bg-gold text-white rounded-full px-6 py-3 font-bold uppercase tracking-wider text-[0.82rem] hover:bg-[#b8892a] transition-colors"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

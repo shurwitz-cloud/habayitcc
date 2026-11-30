@@ -14,10 +14,12 @@ import {
 import { createAdminClient } from '@/lib/supabase/server';
 import type { EventRegistration, FormSubmission } from '@/types/database';
 import type {
+  BbqRegistrationData,
   CouplesRegistrationData,
   DinnerRegistrationData,
   FairRegistrationData,
   PricingBreakdown,
+  SkateRegistrationData,
   WomensRegistrationData,
 } from '@/lib/events/paid-event-pricing';
 
@@ -32,8 +34,12 @@ export type PaidEventSheetRowInput = {
   fair?: FairRegistrationData;
   womens?: WomensRegistrationData;
   couples?: CouplesRegistrationData;
+  skate?: SkateRegistrationData;
+  bbq?: BbqRegistrationData;
   fairChildLines?: PricingBreakdown['fairChildLines'];
   coupleLines?: PricingBreakdown['coupleLines'];
+  skateLines?: PricingBreakdown['skateLines'];
+  skatePassLines?: PricingBreakdown['skatePassLines'];
   ticketSubtotal: number;
   sponsorAmount: number;
   cardFee: number;
@@ -128,6 +134,41 @@ export function buildPaidEventSheetValues(input: PaidEventSheetRowInput): (strin
     ];
   }
 
+  if ((input.event.type === 'skate' || input.event.type === 'admission')) {
+    const skaterNote = (input.skateLines ?? [])
+      .map((l) => `#${l.index}: ${usd(l.price)}${l.member ? ' member' : l.ha ? ' HA-code' : ''}`)
+      .join('; ');
+    const passCount = Math.max(0, Math.round(input.skate?.nonSkaters ?? 0) || 0);
+    const passTotal = (input.skatePassLines ?? []).reduce((sum, l) => sum + l.price, 0);
+    const passNote =
+      passCount > 0
+        ? `+${passCount} non-skater pass${passCount === 1 ? '' : 'es'} (${usd(passTotal)})`
+        : '';
+    return [
+      timestamp,
+      input.lastName,
+      input.firstName,
+      input.email ?? '',
+      input.phone ?? '',
+      input.skate?.skaters ?? 0,
+      input.skate?.memberDiscount ? input.skate.memberCode?.trim().toUpperCase() || 'Yes' : '',
+      [skaterNote, passNote].filter(Boolean).join(' '),
+      ...sharedTail,
+    ];
+  }
+
+  if (input.event.type === 'bbq') {
+    return [
+      timestamp,
+      input.lastName,
+      input.firstName,
+      input.email ?? '',
+      input.phone ?? '',
+      input.bbq?.attendees ?? 0,
+      ...sharedTail,
+    ];
+  }
+
   if (input.event.type === 'couples') {
     const coupleNote = (input.coupleLines ?? [])
       .map((l) => `#${l.index}: ${usd(l.price)}${l.member ? ' member' : ''}`)
@@ -205,8 +246,12 @@ function sheetInputFromRegistration(
   const fair = (details?.fair as FairRegistrationData | undefined) ?? undefined;
   const womens = (details?.womens as WomensRegistrationData | undefined) ?? undefined;
   const couples = (details?.couples as CouplesRegistrationData | undefined) ?? undefined;
+  const skate = (details?.skate as SkateRegistrationData | undefined) ?? undefined;
+  const bbq = (details?.bbq as BbqRegistrationData | undefined) ?? undefined;
   const fairChildLines = details?.fairChildLines as PricingBreakdown['fairChildLines'];
   const coupleLines = details?.coupleLines as PricingBreakdown['coupleLines'];
+  const skateLines = details?.skateLines as PricingBreakdown['skateLines'];
+  const skatePassLines = details?.skatePassLines as PricingBreakdown['skatePassLines'];
 
   return {
     event,
@@ -231,8 +276,16 @@ function sheetInputFromRegistration(
     couples:
       couples ??
       (event.type === 'couples' ? { couples: people.guests || 1 } : undefined),
+    skate:
+      skate ??
+      ((event.type === 'skate' || event.type === 'admission') ? { skaters: people.guests || 1 } : undefined),
+    bbq:
+      bbq ??
+      (event.type === 'bbq' ? { attendees: people.guests || 1 } : undefined),
     fairChildLines,
     coupleLines,
+    skateLines,
+    skatePassLines,
     ticketSubtotal: money.ticket,
     sponsorAmount: money.donation,
     cardFee: money.fee,

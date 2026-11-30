@@ -18,6 +18,7 @@ import { receiptMethodFromDonationType } from './receipt-method';
 export interface ReceiptCorrectionMatch {
   donationId: string;
   paidAt: Date;
+  content?: { name: string; memo: string; method: string };
 }
 
 /**
@@ -46,6 +47,7 @@ export function correctionConsistent(input: {
   donationName: string;
   donationAmount: number;
   donationMethod: string;
+  donationOriginalMethod?: string | null;
   donationCampaign: string | null | undefined;
   linkName: string;
   linkAmount: number;
@@ -54,7 +56,12 @@ export function correctionConsistent(input: {
 }): boolean {
   if (Math.abs(input.donationAmount - input.linkAmount) > 0.005) return false;
   if (normalizeName(input.donationName) !== normalizeName(input.linkName)) return false;
-  if (normalizeName(input.donationMethod) !== normalizeName(input.linkMethod)) return false;
+  const acceptedMethods = new Set(
+    [input.donationMethod, input.donationOriginalMethod]
+      .filter((m): m is string => !!m?.trim())
+      .map(normalizeName),
+  );
+  if (!acceptedMethods.has(normalizeName(input.linkMethod))) return false;
   const donationCampaign = (input.donationCampaign ?? '').trim().toLowerCase();
   const linkCampaign = (input.linkCampaign ?? '').trim().toLowerCase();
   return donationCampaign === linkCampaign;
@@ -87,24 +94,40 @@ export async function resolveReceiptCorrection(input: {
 
     const { data: row, error } = await supabase
       .from('receipt_corrections')
-      .select('donation_id')
+      .select('donation_id, correct_content')
       .eq('original_sig', input.sig)
       .maybeSingle();
     if (error || !row) return null;
 
     const { data: donation } = await supabase
       .from('donations')
-      .select('id, first_name, last_name, amount, memo, campaign, donation_type, status')
+      .select('id, first_name, last_name, company, amount, memo, campaign, donation_type, status')
       .eq('id', row.donation_id)
       .maybeSingle();
     if (!donation || donation.status !== 'succeeded') return null;
 
+    const { data: payment } = await supabase
+      .from('payments')
+      .select('paid_at, status, payment_method')
+      .eq('source_type', 'donation')
+      .eq('source_id', donation.id)
+      .order('paid_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (!payment?.paid_at || payment.status !== 'succeeded') return null;
+
+
     const donationName = `${donation.first_name} ${donation.last_name}`.trim();
+    const originalMethod = donationReceiptMethod(donation);
+    const recordMethod = payment.payment_method?.trim() || originalMethod;
     if (
       !correctionConsistent({
         donationName,
         donationAmount: Number(donation.amount),
-        donationMethod: donationReceiptMethod(donation),
+        donationMethod: recordMethod,
+        // An explicit content correction may repair the method itself, so the
+        // link only needs to carry a method THIS donation could have minted.
+        donationOriginalMethod: row.correct_content === true ? originalMethod : undefined,
         donationCampaign: donation.campaign,
         linkName: input.name,
         linkAmount: input.amount,
@@ -116,20 +139,18 @@ export async function resolveReceiptCorrection(input: {
       return null;
     }
 
-    const { data: payment } = await supabase
-      .from('payments')
-      .select('paid_at, status')
-      .eq('source_type', 'donation')
-      .eq('source_id', donation.id)
-      .order('paid_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    if (!payment?.paid_at || payment.status !== 'succeeded') return null;
 
     const paidAt = new Date(payment.paid_at);
     if (Number.isNaN(paidAt.getTime())) return null;
 
-    return { donationId: donation.id, paidAt };
+    return {
+      donationId: donation.id, paidAt,
+      ...(row.correct_content === true ? { content: {
+        name: donation.company?.trim() || donationName,
+        memo: bareDonationMemo(donation.memo) || '',
+        method: recordMethod,
+      } } : {}),
+    };
   } catch (err) {
     // Table missing on an undeployed migration, network error, etc: render the
     // link exactly as minted.

@@ -11,6 +11,8 @@ export function paidEventUnitsFromInput(event: PaidEventConfig, input: {
   dinner?: { adults?: number; kids?: number };
   fair?: { children?: unknown[] };
   womens?: { women?: number };
+  skate?: { skaters?: number };
+  bbq?: { attendees?: number };
 }): number {
   if (event.type === 'couples') {
     return Math.max(0, Math.round(Number(input.couples?.couples) || 0));
@@ -23,6 +25,12 @@ export function paidEventUnitsFromInput(event: PaidEventConfig, input: {
   }
   if (event.type === 'womens') {
     return Math.max(0, input.womens?.women ?? 0);
+  }
+  if ((event.type === 'skate' || event.type === 'admission')) {
+    return Math.max(0, Math.round(Number(input.skate?.skaters) || 0));
+  }
+  if (event.type === 'bbq') {
+    return Math.max(0, Math.round(Number(input.bbq?.attendees) || 0));
   }
   return 0;
 }

@@ -4,6 +4,7 @@ import { Hero } from '@/components/sections/Hero';
 import { Section } from '@/components/sections/Section';
 import { HERO_HEIGHT } from '@/lib/hero-heights';
 import { RegistrationForm } from './RegistrationForm';
+import { InviteGate } from './InviteGate';
 import { HEBREW_ADVENTURE_NAME } from '@/lib/programs/names';
 import { createAdminClient } from '@/lib/supabase/server';
 
@@ -67,11 +68,10 @@ export default async function HebrewSchoolRegisterPage({
                   complete your registration.
                 </p>
               </div>
+            ) : inviteValid ? (
+              <InviteGate inviteToken={inviteToken} />
             ) : (
-              <RegistrationForm
-                skipPayment={inviteValid}
-                inviteToken={inviteValid ? inviteToken : ''}
-              />
+              <RegistrationForm />
             )}
           </div>
         </Section>

@@ -8,6 +8,10 @@ create table if not exists public.registration_invites (
   note text,
   expires_at timestamptz not null,
   used_at timestamptz,
+  -- one-time email verification code (hashed), short-lived
+  code_hash text,
+  code_expires_at timestamptz,
+  code_attempts integer not null default 0,
   created_at timestamptz not null default now()
 );
 

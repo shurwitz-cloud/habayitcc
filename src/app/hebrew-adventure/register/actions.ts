@@ -17,6 +17,7 @@ import {
   type HebrewAdventurePaymentMethod,
 } from '@/lib/programs/hebrew-adventure-tuition';
 import { sendRegistrationReceivedEmail } from '@/lib/email/registration-received';
+import { readInviteSession } from './invite-actions';
 import { enforceActionRateLimit } from '@/lib/security/action-rate-limit';
 
 export interface ChildInput {
@@ -79,6 +80,8 @@ export interface RegistrationInput {
   skipPayment?: boolean;
   /** Single-use invite token from the private link; verified server-side. */
   inviteToken?: string;
+  /** Signed session credential issued after email-code verification. */
+  inviteSession?: string;
   agreedToPolicies: boolean;
   notes: string;
 }
@@ -179,12 +182,17 @@ export async function submitHebrewSchoolRegistration(
     }
 
     const parentEmailLower = input.parent1Email.trim().toLowerCase();
-    let inviteId: string | null = null;
     let skipPaymentVerified = false;
     if (input.skipPayment) {
       const token = input.inviteToken?.trim() || '';
       if (!token) {
         return { success: false, error: 'This registration link is not valid.' };
+      }
+      // The signed session credential proves this browser session verified the
+      // email code; the bare invite URL alone cannot submit.
+      const sessionToken = readInviteSession(input.inviteSession || '');
+      if (!sessionToken || sessionToken !== token) {
+        return { success: false, error: 'Your verification has expired. Please verify the code we emailed you again.' };
       }
       const { data: invite } = await supabase
         .from('registration_invites')
@@ -198,7 +206,16 @@ export async function submitHebrewSchoolRegistration(
       if ((invite.recipient_email || '').toLowerCase() !== parentEmailLower) {
         return { success: false, error: 'This registration link was issued for a different email address. Please contact us.' };
       }
-      inviteId = invite.token;
+      // Atomic single-use claim: exactly one concurrent submission wins.
+      const { data: claimed } = await supabase
+        .from('registration_invites')
+        .update({ used_at: new Date().toISOString() })
+        .eq('token', token)
+        .is('used_at', null)
+        .select('token');
+      if (!claimed || claimed.length === 0) {
+        return { success: false, error: 'This registration link has already been used. Please contact us.' };
+      }
       skipPaymentVerified = true;
     }
 
@@ -513,17 +530,6 @@ export async function submitHebrewSchoolRegistration(
         children: input.children,
       },
     });
-
-    if (inviteId) {
-      const { error: inviteUseError } = await supabase
-        .from('registration_invites')
-        .update({ used_at: new Date().toISOString() })
-        .eq('token', inviteId)
-        .is('used_at', null);
-      if (inviteUseError) {
-        console.error('[registration] failed to mark invite used:', inviteUseError);
-      }
-    }
 
     await sendRegistrationReceivedEmail({
       to: parentEmail,

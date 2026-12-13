@@ -65,7 +65,13 @@ const PAYMENT_PLAN_OPTIONS: {
   },
 ];
 
-export function RegistrationForm({ skipPayment = false }: { skipPayment?: boolean }) {
+export function RegistrationForm({
+  skipPayment = false,
+  inviteToken = '',
+}: {
+  skipPayment?: boolean;
+  inviteToken?: string;
+}) {
   const [children, setChildren] = useState<ChildInput[]>([{ ...emptyChild }]);
   const [parent1, setParent1] = useState({ firstName: '', lastName: '', phone: '', email: '' });
   const [parent2, setParent2] = useState({ firstName: '', lastName: '', phone: '', email: '' });
@@ -231,6 +237,7 @@ export function RegistrationForm({ skipPayment = false }: { skipPayment?: boolea
       paymentMethod: skipPayment ? '' : paymentMethod,
       stripeSetupIntentId: skipPayment ? '' : stripeSetupIntentId ?? '',
       skipPayment,
+      inviteToken: skipPayment ? inviteToken : '',
       agreedToPolicies: agreedPolicies,
       notes,
     };

@@ -75,8 +75,10 @@ export interface RegistrationInput {
   paymentPlan: HebrewAdventurePaymentPlan | '';
   paymentMethod: HebrewAdventurePaymentMethod | '';
   stripeSetupIntentId: string;
-  /** Submitted through the no-payment registration link (?payment=none). */
+  /** Submitted through a private no-payment invite link (?invite=...). */
   skipPayment?: boolean;
+  /** Single-use invite token from the private link; verified server-side. */
+  inviteToken?: string;
   agreedToPolicies: boolean;
   notes: string;
 }
@@ -176,10 +178,34 @@ export async function submitHebrewSchoolRegistration(
       return { success: false, error: 'Parent 1 name and email are required.' };
     }
 
+    const parentEmailLower = input.parent1Email.trim().toLowerCase();
+    let inviteId: string | null = null;
+    let skipPaymentVerified = false;
+    if (input.skipPayment) {
+      const token = input.inviteToken?.trim() || '';
+      if (!token) {
+        return { success: false, error: 'This registration link is not valid.' };
+      }
+      const { data: invite } = await supabase
+        .from('registration_invites')
+        .select('token, recipient_email, expires_at, used_at')
+        .eq('token', token)
+        .eq('program', 'hebrew-adventure')
+        .maybeSingle();
+      if (!invite || invite.used_at || new Date(invite.expires_at).getTime() <= Date.now()) {
+        return { success: false, error: 'This registration link has expired or has already been used. Please contact us.' };
+      }
+      if ((invite.recipient_email || '').toLowerCase() !== parentEmailLower) {
+        return { success: false, error: 'This registration link was issued for a different email address. Please contact us.' };
+      }
+      inviteId = invite.token;
+      skipPaymentVerified = true;
+    }
+
     let stripeCustomerId: string | null = null;
     let stripePaymentMethodId: string | null = null;
 
-    if (!input.skipPayment) {
+    if (!skipPaymentVerified) {
       if (input.paymentPlan !== 'full' && input.paymentPlan !== 'two_installments') {
         return {
           success: false,
@@ -253,8 +279,8 @@ export async function submitHebrewSchoolRegistration(
       },
     });
 
-    const paymentMethodNote = input.skipPayment
-      ? 'Payment: not collected online (no-payment registration link) — follow up separately'
+    const paymentMethodNote = skipPaymentVerified
+      ? 'Payment: not collected online (private invite link, already paid by Zelle) — follow up separately'
       : input.paymentMethod === 'card'
         ? 'Payment method: Credit card (+3% processing fee)'
         : 'Payment method: Bank account (ACH, no fee)';
@@ -459,7 +485,7 @@ export async function submitHebrewSchoolRegistration(
       emergencyPhone: input.emergencyPhone,
       isChaiPartner: input.isChaiPartner,
       chaiCode: input.chaiPartnerCode,
-      paymentPlan: input.skipPayment
+      paymentPlan: skipPaymentVerified
         ? 'No payment collected online'
         : `${input.paymentPlan} (${input.paymentMethod === 'card' ? 'card +3%' : 'bank'})`,
       notes: [paymentMethodNote, input.notes].filter(Boolean).join('\n\n'),
@@ -488,13 +514,24 @@ export async function submitHebrewSchoolRegistration(
       },
     });
 
+    if (inviteId) {
+      const { error: inviteUseError } = await supabase
+        .from('registration_invites')
+        .update({ used_at: new Date().toISOString() })
+        .eq('token', inviteId)
+        .is('used_at', null);
+      if (inviteUseError) {
+        console.error('[registration] failed to mark invite used:', inviteUseError);
+      }
+    }
+
     await sendRegistrationReceivedEmail({
       to: parentEmail,
       parentFirstName: input.parent1FirstName,
       childNames: input.children.map((c) => `${c.firstName} ${c.lastName}`.trim()),
       paymentPlan: input.paymentPlan || undefined,
       paymentMethod: input.paymentMethod || undefined,
-      paymentDeferred: input.skipPayment === true,
+      paymentDeferred: skipPaymentVerified,
     });
 
     return { success: true };

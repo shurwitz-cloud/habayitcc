@@ -17,7 +17,6 @@ import {
   type HebrewAdventurePaymentMethod,
 } from '@/lib/programs/hebrew-adventure-tuition';
 import { sendRegistrationReceivedEmail } from '@/lib/email/registration-received';
-import { readInviteSession } from './invite-actions';
 import { enforceActionRateLimit } from '@/lib/security/action-rate-limit';
 
 export interface ChildInput {
@@ -76,12 +75,8 @@ export interface RegistrationInput {
   paymentPlan: HebrewAdventurePaymentPlan | '';
   paymentMethod: HebrewAdventurePaymentMethod | '';
   stripeSetupIntentId: string;
-  /** Submitted through a private no-payment invite link (?invite=...). */
+  /** Submitted through the no-payment registration link (?payment=none). */
   skipPayment?: boolean;
-  /** Single-use invite token from the private link; verified server-side. */
-  inviteToken?: string;
-  /** Signed session credential issued after email-code verification. */
-  inviteSession?: string;
   agreedToPolicies: boolean;
   notes: string;
 }
@@ -181,48 +176,10 @@ export async function submitHebrewSchoolRegistration(
       return { success: false, error: 'Parent 1 name and email are required.' };
     }
 
-    const parentEmailLower = input.parent1Email.trim().toLowerCase();
-    let skipPaymentVerified = false;
-    if (input.skipPayment) {
-      const token = input.inviteToken?.trim() || '';
-      if (!token) {
-        return { success: false, error: 'This registration link is not valid.' };
-      }
-      // The signed session credential proves this browser session verified the
-      // email code; the bare invite URL alone cannot submit.
-      const sessionToken = readInviteSession(input.inviteSession || '');
-      if (!sessionToken || sessionToken !== token) {
-        return { success: false, error: 'Your verification has expired. Please verify the code we emailed you again.' };
-      }
-      const { data: invite } = await supabase
-        .from('registration_invites')
-        .select('token, recipient_email, expires_at, used_at')
-        .eq('token', token)
-        .eq('program', 'hebrew-adventure')
-        .maybeSingle();
-      if (!invite || invite.used_at || new Date(invite.expires_at).getTime() <= Date.now()) {
-        return { success: false, error: 'This registration link has expired or has already been used. Please contact us.' };
-      }
-      if ((invite.recipient_email || '').toLowerCase() !== parentEmailLower) {
-        return { success: false, error: 'This registration link was issued for a different email address. Please contact us.' };
-      }
-      // Atomic single-use claim: exactly one concurrent submission wins.
-      const { data: claimed } = await supabase
-        .from('registration_invites')
-        .update({ used_at: new Date().toISOString() })
-        .eq('token', token)
-        .is('used_at', null)
-        .select('token');
-      if (!claimed || claimed.length === 0) {
-        return { success: false, error: 'This registration link has already been used. Please contact us.' };
-      }
-      skipPaymentVerified = true;
-    }
-
     let stripeCustomerId: string | null = null;
     let stripePaymentMethodId: string | null = null;
 
-    if (!skipPaymentVerified) {
+    if (!input.skipPayment) {
       if (input.paymentPlan !== 'full' && input.paymentPlan !== 'two_installments') {
         return {
           success: false,
@@ -296,8 +253,8 @@ export async function submitHebrewSchoolRegistration(
       },
     });
 
-    const paymentMethodNote = skipPaymentVerified
-      ? 'Payment: not collected online (private invite link, already paid by Zelle) — follow up separately'
+    const paymentMethodNote = input.skipPayment
+      ? 'Payment: not collected online (no-payment registration link) — follow up separately'
       : input.paymentMethod === 'card'
         ? 'Payment method: Credit card (+3% processing fee)'
         : 'Payment method: Bank account (ACH, no fee)';
@@ -502,7 +459,7 @@ export async function submitHebrewSchoolRegistration(
       emergencyPhone: input.emergencyPhone,
       isChaiPartner: input.isChaiPartner,
       chaiCode: input.chaiPartnerCode,
-      paymentPlan: skipPaymentVerified
+      paymentPlan: input.skipPayment
         ? 'No payment collected online'
         : `${input.paymentPlan} (${input.paymentMethod === 'card' ? 'card +3%' : 'bank'})`,
       notes: [paymentMethodNote, input.notes].filter(Boolean).join('\n\n'),
@@ -537,7 +494,7 @@ export async function submitHebrewSchoolRegistration(
       childNames: input.children.map((c) => `${c.firstName} ${c.lastName}`.trim()),
       paymentPlan: input.paymentPlan || undefined,
       paymentMethod: input.paymentMethod || undefined,
-      paymentDeferred: skipPaymentVerified,
+      paymentDeferred: input.skipPayment === true,
     });
 
     return { success: true };

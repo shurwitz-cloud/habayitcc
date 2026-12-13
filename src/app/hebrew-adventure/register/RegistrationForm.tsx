@@ -65,7 +65,7 @@ const PAYMENT_PLAN_OPTIONS: {
   },
 ];
 
-export function RegistrationForm() {
+export function RegistrationForm({ skipPayment = false }: { skipPayment?: boolean }) {
   const [children, setChildren] = useState<ChildInput[]>([{ ...emptyChild }]);
   const [parent1, setParent1] = useState({ firstName: '', lastName: '', phone: '', email: '' });
   const [parent2, setParent2] = useState({ firstName: '', lastName: '', phone: '', email: '' });
@@ -145,7 +145,7 @@ export function RegistrationForm() {
       setSubmitError('You must agree to the enrollment policies to continue.');
       return;
     }
-    if (!paymentMethod) {
+    if (!skipPayment && !paymentMethod) {
       setSubmitError('Please select a payment method.');
       return;
     }
@@ -191,13 +191,16 @@ export function RegistrationForm() {
     setSubmitting(true);
 
     let stripeSetupIntentId = savedSetupIntentId;
-    if (!stripeSetupIntentId) {
+    if (!skipPayment && !stripeSetupIntentId) {
       stripeSetupIntentId = (await paymentSetupRef.current?.confirmSetup()) ?? null;
       if (!stripeSetupIntentId) {
         setSubmitting(false);
         return;
       }
       setSavedSetupIntentId(stripeSetupIntentId);
+    }
+    if (skipPayment) {
+      stripeSetupIntentId = '';
     }
 
     const input: RegistrationInput = {
@@ -225,8 +228,9 @@ export function RegistrationForm() {
       isChaiPartner,
       chaiPartnerCode: chaiCode,
       paymentPlan,
-      paymentMethod,
-      stripeSetupIntentId,
+      paymentMethod: skipPayment ? '' : paymentMethod,
+      stripeSetupIntentId: skipPayment ? '' : stripeSetupIntentId ?? '',
+      skipPayment,
       agreedToPolicies: agreedPolicies,
       notes,
     };
@@ -246,8 +250,10 @@ export function RegistrationForm() {
       <div className="max-w-[600px] mx-auto text-center py-20">
         <h2 className="text-[2.2rem] text-navy font-bold mb-4">Thank you!</h2>
         <p className="text-muted">
-          Your {HEBREW_ADVENTURE_NAME} registration has been submitted. Your payment method is on
-          file — you will not be charged until your registration is reviewed and accepted.
+          Your {HEBREW_ADVENTURE_NAME} registration has been submitted.
+          {skipPayment
+            ? ' No payment was collected — we will be in touch once your registration is reviewed and accepted.'
+            : ' Your payment method is on file — you will not be charged until your registration is reviewed and accepted.'}
         </p>
       </div>
     );
@@ -611,6 +617,7 @@ export function RegistrationForm() {
           )}
         </div>
 
+        {!skipPayment && (
         <div className="mt-5">
           <Field label="Payment plan" required>
             <select
@@ -629,7 +636,10 @@ export function RegistrationForm() {
             {PAYMENT_PLAN_OPTIONS.find((option) => option.value === paymentPlan)?.description}
           </p>
         </div>
+        )}
 
+        {!skipPayment && (
+        <>
         <p className="text-[0.78rem] font-bold uppercase tracking-wide text-navy mt-6 mb-3">
           Payment Method
         </p>
@@ -651,6 +661,18 @@ export function RegistrationForm() {
             description={`${HEBREW_ADVENTURE_CARD_PROCESSING_RATE * 100}% processing fee added to tuition.`}
           />
         </div>
+        </>
+        )}
+
+        {skipPayment && (
+          <div className="bg-soft border border-line rounded-[18px] p-5 mt-5">
+            <p className="text-navy font-bold text-[1rem] mb-1">No payment collected</p>
+            <p className="text-muted text-[0.85rem]">
+              This registration does not collect payment. HaBayit will be in touch separately
+              about tuition.
+            </p>
+          </div>
+        )}
 
         <div className="bg-soft border border-line rounded-[18px] p-5 mt-5">
           <p className="text-[0.78rem] font-bold uppercase tracking-wide text-navy mb-2">
@@ -734,7 +756,7 @@ export function RegistrationForm() {
           </div>
         </div>
 
-        {paymentMethod && (
+        {!skipPayment && paymentMethod && (
           <div className="mt-5 border border-line rounded-[18px] p-5 bg-white">
             <HebrewAdventurePaymentSetup
               ref={paymentSetupRef}
@@ -812,8 +834,9 @@ export function RegistrationForm() {
       </FormSection>
 
       <div className="bg-soft border border-line text-muted rounded-2xl px-5 py-4 text-[0.9rem]">
-        Complete the payment section above, then submit. Stripe saves your card or bank account
-        securely; charges begin only after we accept your registration.
+        {skipPayment
+          ? 'Review the policies above, agree, then submit. No payment is collected with this form.'
+          : 'Complete the payment section above, then submit. Stripe saves your card or bank account securely; charges begin only after we accept your registration.'}
       </div>
 
       {submitError && (

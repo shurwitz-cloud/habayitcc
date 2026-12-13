@@ -75,6 +75,8 @@ export interface RegistrationInput {
   paymentPlan: HebrewAdventurePaymentPlan | '';
   paymentMethod: HebrewAdventurePaymentMethod | '';
   stripeSetupIntentId: string;
+  /** Submitted through the no-payment registration link (?payment=none). */
+  skipPayment?: boolean;
   agreedToPolicies: boolean;
   notes: string;
 }
@@ -169,71 +171,76 @@ export async function submitHebrewSchoolRegistration(
       };
     }
 
-    if (input.paymentPlan !== 'full' && input.paymentPlan !== 'two_installments') {
-      return {
-        success: false,
-        error: 'Please select pay in full or the two-payment plan.',
-      };
-    }
-    if (!input.paymentMethod) {
-      return { success: false, error: 'Please select a payment method.' };
-    }
-    if (!input.stripeSetupIntentId?.trim()) {
-      return { success: false, error: 'Please enter your payment details.' };
-    }
-
-    const setupIntent = await stripe.setupIntents.retrieve(input.stripeSetupIntentId);
-    if (setupIntent.status !== 'succeeded') {
-      return { success: false, error: 'Payment method was not saved. Please try again.' };
-    }
-
     const parentEmail = input.parent1Email.trim().toLowerCase();
     if (!parentEmail || !input.parent1FirstName.trim() || !input.parent1LastName.trim()) {
       return { success: false, error: 'Parent 1 name and email are required.' };
     }
 
-    const setupEmail = setupIntent.metadata?.email?.toLowerCase();
-    if (setupEmail && setupEmail !== parentEmail) {
-      return { success: false, error: 'Payment verification failed. Please try again.' };
-    }
+    let stripeCustomerId: string | null = null;
+    let stripePaymentMethodId: string | null = null;
 
-    const stripePaymentMethodId =
-      typeof setupIntent.payment_method === 'string'
-        ? setupIntent.payment_method
-        : setupIntent.payment_method?.id ?? null;
+    if (!input.skipPayment) {
+      if (input.paymentPlan !== 'full' && input.paymentPlan !== 'two_installments') {
+        return {
+          success: false,
+          error: 'Please select pay in full or the two-payment plan.',
+        };
+      }
+      if (!input.paymentMethod) {
+        return { success: false, error: 'Please select a payment method.' };
+      }
+      if (!input.stripeSetupIntentId?.trim()) {
+        return { success: false, error: 'Please enter your payment details.' };
+      }
 
-    if (!stripePaymentMethodId) {
-      return { success: false, error: 'Payment method could not be verified.' };
-    }
+      const setupIntent = await stripe.setupIntents.retrieve(input.stripeSetupIntentId);
+      if (setupIntent.status !== 'succeeded') {
+        return { success: false, error: 'Payment method was not saved. Please try again.' };
+      }
 
-    let stripeCustomerId =
-      typeof setupIntent.customer === 'string'
-        ? setupIntent.customer
-        : setupIntent.customer?.id ?? null;
+      const setupEmail = setupIntent.metadata?.email?.toLowerCase();
+      if (setupEmail && setupEmail !== parentEmail) {
+        return { success: false, error: 'Payment verification failed. Please try again.' };
+      }
 
-    const customerMetadata = {
-      source: 'hebrew_adventure_registration',
-      payment_plan: input.paymentPlan,
-      payment_method_preference: input.paymentMethod,
-    };
-    const customerName = `${input.parent1FirstName} ${input.parent1LastName}`.trim() || undefined;
+      stripePaymentMethodId =
+        typeof setupIntent.payment_method === 'string'
+          ? setupIntent.payment_method
+          : setupIntent.payment_method?.id ?? null;
 
-    if (!stripeCustomerId) {
-      const customer = await stripe.customers.create({
+      if (!stripePaymentMethodId) {
+        return { success: false, error: 'Payment method could not be verified.' };
+      }
+
+      stripeCustomerId =
+        typeof setupIntent.customer === 'string'
+          ? setupIntent.customer
+          : setupIntent.customer?.id ?? null;
+
+      const customerMetadata = {
+        source: 'hebrew_adventure_registration',
+        payment_plan: input.paymentPlan,
+        payment_method_preference: input.paymentMethod,
+      };
+      const customerName = `${input.parent1FirstName} ${input.parent1LastName}`.trim() || undefined;
+
+      if (!stripeCustomerId) {
+        const customer = await stripe.customers.create({
+          email: parentEmail,
+          name: customerName,
+          metadata: customerMetadata,
+        });
+        stripeCustomerId = customer.id;
+        await stripe.paymentMethods.attach(stripePaymentMethodId, { customer: stripeCustomerId });
+      }
+
+      await stripe.customers.update(stripeCustomerId, {
         email: parentEmail,
         name: customerName,
+        invoice_settings: { default_payment_method: stripePaymentMethodId },
         metadata: customerMetadata,
       });
-      stripeCustomerId = customer.id;
-      await stripe.paymentMethods.attach(stripePaymentMethodId, { customer: stripeCustomerId });
     }
-
-    await stripe.customers.update(stripeCustomerId, {
-      email: parentEmail,
-      name: customerName,
-      invoice_settings: { default_payment_method: stripePaymentMethodId },
-      metadata: customerMetadata,
-    });
 
     await logFormSubmission({
       formType: 'hebrew_adventure_registration',
@@ -246,8 +253,9 @@ export async function submitHebrewSchoolRegistration(
       },
     });
 
-    const paymentMethodNote =
-      input.paymentMethod === 'card'
+    const paymentMethodNote = input.skipPayment
+      ? 'Payment: not collected online (no-payment registration link) — follow up separately'
+      : input.paymentMethod === 'card'
         ? 'Payment method: Credit card (+3% processing fee)'
         : 'Payment method: Bank account (ACH, no fee)';
 
@@ -262,7 +270,7 @@ export async function submitHebrewSchoolRegistration(
       emergency_contact_phone: input.emergencyPhone?.trim() || null,
       stripe_customer_id: stripeCustomerId,
       stripe_payment_method_id: stripePaymentMethodId,
-      payment_method_preference: input.paymentMethod,
+      payment_method_preference: input.paymentMethod || null,
       mother_jewish_status: input.motherStatus || null,
       mother_conversion_org: input.motherConversionOrg?.trim() || null,
       mother_conversion_rabbi: input.motherConversionRabbi?.trim() || null,
@@ -451,7 +459,9 @@ export async function submitHebrewSchoolRegistration(
       emergencyPhone: input.emergencyPhone,
       isChaiPartner: input.isChaiPartner,
       chaiCode: input.chaiPartnerCode,
-      paymentPlan: `${input.paymentPlan} (${input.paymentMethod === 'card' ? 'card +3%' : 'bank'})`,
+      paymentPlan: input.skipPayment
+        ? 'No payment collected online'
+        : `${input.paymentPlan} (${input.paymentMethod === 'card' ? 'card +3%' : 'bank'})`,
       notes: [paymentMethodNote, input.notes].filter(Boolean).join('\n\n'),
       children: input.children.map((c) => ({
         firstName: c.firstName,
@@ -482,8 +492,9 @@ export async function submitHebrewSchoolRegistration(
       to: parentEmail,
       parentFirstName: input.parent1FirstName,
       childNames: input.children.map((c) => `${c.firstName} ${c.lastName}`.trim()),
-      paymentPlan: input.paymentPlan,
-      paymentMethod: input.paymentMethod,
+      paymentPlan: input.paymentPlan || undefined,
+      paymentMethod: input.paymentMethod || undefined,
+      paymentDeferred: input.skipPayment === true,
     });
 
     return { success: true };

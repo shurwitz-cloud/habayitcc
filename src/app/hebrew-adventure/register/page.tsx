@@ -10,7 +10,14 @@ export const metadata = {
   title: `${HEBREW_ADVENTURE_NAME} Registration – HaBayit Jewish Center`,
 };
 
-export default function HebrewSchoolRegisterPage() {
+export default async function HebrewSchoolRegisterPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ payment?: string }>;
+}) {
+  const params = await searchParams;
+  const skipPayment = params?.payment === 'none';
+
   return (
     <>
       <Header />
@@ -26,7 +33,7 @@ export default function HebrewSchoolRegisterPage() {
 
         <Section background="cream">
           <div className="max-w-[900px] mx-auto">
-            <RegistrationForm />
+            <RegistrationForm skipPayment={skipPayment} />
           </div>
         </Section>
       </main>

@@ -133,7 +133,12 @@ export async function middleware(req: NextRequest) {
     }
   }
 
-  return withSecurityHeaders(NextResponse.next(), isProduction);
+  const response = withSecurityHeaders(NextResponse.next(), isProduction);
+  if (pathname === '/api/admin/preview-company-zelle-receipt' || pathname === '/receipt') {
+    // Signed tax receipt URLs contain donor details; keep them out of referrers.
+    response.headers.set('Referrer-Policy', 'no-referrer');
+  }
+  return response;
 }
 
 export const config = {

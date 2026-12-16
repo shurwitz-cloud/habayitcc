@@ -58,6 +58,7 @@ import {
 import { setContactResolved, setContactSpouse, addImportantDate, markLulavOrderPaid } from './actions';
 import { ContactSuggestInput } from '@/components/admin/ContactSuggestInput';
 import EditEntryPanel from '@/components/admin/EditEntryPanel';
+import { CompanyZelleReceiptPreviewLink } from '@/components/admin/CompanyZelleReceiptPreviewLink';
 import { LULAV_OFFLINE_METHODS } from '@/lib/lulav/offline-methods';
 import { ReconcileStripeButton } from '@/components/admin/ReconcileStripeButton';
 import { ReconcileZeffyButton } from '@/components/admin/ReconcileZeffyButton';
@@ -1820,6 +1821,7 @@ function DonationDetailRow({ d }: { d: CrmSnapshot['donations'][number] }) {
           ['Submitted', formatDateTime(d.created_at)],
         ]}
       />
+      <CompanyZelleReceiptPreviewLink donation={d} />
       {d.stripe_payment_intent_id && (
         <EditEntryPanel
           kind="donation"

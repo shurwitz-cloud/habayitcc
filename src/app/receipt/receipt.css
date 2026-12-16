@@ -150,6 +150,14 @@
   text-overflow: ellipsis;
 }
 
+/* The full approved memo must remain visible on single tax receipts. */
+.receipt-table:not(.receipt-table--annual) td.memo {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
 .receipt-table--annual td {
   font-size: 10pt;
   padding: 3px 6px;

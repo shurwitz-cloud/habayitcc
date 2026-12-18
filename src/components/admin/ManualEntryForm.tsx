@@ -430,7 +430,7 @@ export function ManualEntryForm({
                       onChange={(e) => setCoverageMonths(Number(e.target.value))}
                       className="w-full max-w-xs rounded border border-[#d4cfc4] px-3 py-2 text-sm bg-white"
                     >
-                      {[1, 2, 3, 4, 5, 6, 9, 12].map((n) => (
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
                         <option key={n} value={n}>
                           {n} month{n === 1 ? '' : 's'}
                         </option>

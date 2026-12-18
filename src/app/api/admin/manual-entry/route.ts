@@ -61,6 +61,8 @@ export async function POST(req: NextRequest) {
 
   let body: {
     confirm?: boolean;
+    /** Standalone finance-only allowance for one $1,500 Zelle for ten Chai months. */
+    recordChaiZelleTenMonths?: boolean;
     kind?: EntryKind;
     firstName?: string;
     lastName?: string;
@@ -191,8 +193,9 @@ export async function POST(req: NextRequest) {
 
   // Receipts and emails are blocked while the payer email is missing, no
   // matter what the client asked for.
-  const sendEmailFlag = hasEmail && body.sendEmail === true;
-  const includeReceiptLink = hasEmail && body.includeReceiptLink === true;
+  const safeTenMonthChaiZelle = body.recordChaiZelleTenMonths === true;
+  const sendEmailFlag = !safeTenMonthChaiZelle && hasEmail && body.sendEmail === true;
+  const includeReceiptLink = !safeTenMonthChaiZelle && hasEmail && body.includeReceiptLink === true;
   // Receipt links are generated only on explicit opt-in, or when one is
   // actually emailed (includeReceiptLink inside a sent email). Saving alone
   // never produces a receipt artifact.
@@ -213,6 +216,16 @@ export async function POST(req: NextRequest) {
       ? new Date(paidAtRaw).toISOString()
       : undefined;
   const receiptDate = paidAt ? new Date(paidAt) : new Date();
+
+  if (safeTenMonthChaiZelle && (
+    kind !== 'chai_partner' || rawMethod !== 'Zelle' || amount !== 1500 ||
+    body.paidUpfront === true || body.coverageMonths !== 10 || !paidAt || body.company?.trim() ||
+    spouseEmail || body.alsoEmailSpouse === true
+  )) {
+    return NextResponse.json({
+      error: 'Only a dated $1,500 Zelle for 10 Chai months is allowed here. No company or spouse email is allowed.',
+    }, { status: 400 });
+  }
 
   const coupleNames = formatCoupleNames({
     firstName,
@@ -241,7 +254,10 @@ export async function POST(req: NextRequest) {
   } else if (!Number.isFinite(amount) || amount <= 0) {
     return NextResponse.json({ error: 'amount must be a positive number.' }, { status: 400 });
   }
-  const memo = (body.memo ?? '').trim();
+  const memo = safeTenMonthChaiZelle ? 'Chai Partner' : (body.memo ?? '').trim();
+  const chaiNote = safeTenMonthChaiZelle
+    ? 'Standalone finance entry: $1,500 Zelle, ten Chai months; no automatic email.'
+    : memo;
   const paidUpfront =
     kind === 'chai_partner' &&
     (body.paidUpfront === true || isChaiPaidUpfrontNote(memo));
@@ -252,7 +268,7 @@ export async function POST(req: NextRequest) {
       ? Math.min(36, Math.floor(coverageMonthsRaw))
       : 1;
   // Prefer explicit monthlyAmount (e.g. renewals keep the partner's current rate).
-  const monthlyAmount = paidUpfront
+  const monthlyAmount = safeTenMonthChaiZelle ? 150 : paidUpfront
     ? Number.isFinite(body.monthlyAmount) && Number(body.monthlyAmount) > 0
       ? Number(body.monthlyAmount)
       : chaiMonthlyFromUpfront(amount)
@@ -434,7 +450,10 @@ export async function POST(req: NextRequest) {
     });
   }
   if (kind === 'chai_partner') {
-    const paymentId = keyBase.startsWith('manual-') ? keyBase : `manual-${keyBase}`;
+    // A retry of this exact one-off entry must not create a second payment.
+    const paymentId = safeTenMonthChaiZelle
+      ? `manual-chai-zelle-1500-ten:${email}`
+      : keyBase.startsWith('manual-') ? keyBase : `manual-${keyBase}`;
     const parsed: ParsedZeffyPayment = {
       paymentId,
       amountDollars: amount,
@@ -469,11 +488,18 @@ export async function POST(req: NextRequest) {
       receiptName: receiptDisplayName !== coupleNames.receiptName ? receiptDisplayName : undefined,
       company,
       contactId: payerContactIdSelected,
-      note: memo || undefined,
+      note: chaiNote || undefined,
+      newPartnerWithExplicitCoverageOnly: safeTenMonthChaiZelle,
     });
 
     if (!result.ok) {
-      return NextResponse.json({ error: 'Failed to record Chai Partner.' }, { status: 500 });
+      if (result.blocked === 'existing_partner') {
+        return NextResponse.json({ error: 'This exception is only for a new Chai Partner. Review the existing record before trying again.' }, { status: 409 });
+      }
+      if (result.blocked === 'coverage_unavailable') {
+        return NextResponse.json({ error: 'The CRM could not confirm it can store the payment method and full coverage. No entry was saved.' }, { status: 503 });
+      }
+      return NextResponse.json({ error: 'Failed to record Chai Partner. Check the record before retrying.' }, { status: 500 });
     }
 
     if (!result.duplicate && spouseFirstName && spouseEmail.includes('@') && spouseContactIdSelected) {
@@ -507,7 +533,7 @@ export async function POST(req: NextRequest) {
       paymentMethod: methodLabel,
       paidAt: paidAt ?? null,
       paidUpfront,
-      monthlyAmount: paidUpfront ? monthlyAmount : amount,
+      monthlyAmount: paidUpfront || safeTenMonthChaiZelle ? monthlyAmount : amount,
       receiptUrl,
       receiptName: chaiReceiptName,
       greeting: coupleNames.greeting,

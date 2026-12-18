@@ -81,6 +81,8 @@ export type RecordZeffyOptions = {
   contactId?: string | null;
   /** Optional admin note (e.g. memo "prepaid"). */
   note?: string | null;
+  /** Standalone finance entry: never change an existing partner or omit stored coverage. */
+  newPartnerWithExplicitCoverageOnly?: boolean;
 };
 
 /**
@@ -90,7 +92,7 @@ export type RecordZeffyOptions = {
 export async function recordZeffyChaiPartnerPayment(
   parsed: ParsedZeffyPayment,
   options: RecordZeffyOptions = {}
-): Promise<{ ok: boolean; partnerId?: string; accessCode?: string; duplicate?: boolean; receiptName?: string }> {
+): Promise<{ ok: boolean; partnerId?: string; accessCode?: string; duplicate?: boolean; receiptName?: string; blocked?: 'existing_partner' | 'coverage_unavailable' }> {
   // Default OFF — never email unless caller explicitly opts in.
   const sendEmails = options.sendEmails === true;
   const includeReceiptLink = options.includeReceiptLink !== false;
@@ -134,23 +136,32 @@ export async function recordZeffyChaiPartnerPayment(
   const supabase = createAdminClient();
   const paymentKey = zeffyPaymentKey(parsed.paymentId);
 
-  const { data: existingPayment } = await supabase
+  const { data: existingPayment, error: existingPaymentError } = await supabase
     .from('payments')
     .select('id, source_id')
     .eq('stripe_payment_intent_id', paymentKey)
     .maybeSingle();
 
+  if (existingPaymentError && options.newPartnerWithExplicitCoverageOnly) return { ok: false };
   if (existingPayment) {
     return { ok: true, partnerId: existingPayment.source_id, duplicate: true, receiptName: receiptDisplayName };
   }
 
-  const { data: existingPartner } = await supabase
+  const { data: existingPartner, error: existingPartnerError } = await supabase
     .from('chai_partners')
     .select('id, access_code, first_name, last_name, email, monthly_amount, company')
     .eq('email', parsed.email)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
+
+  if (options.newPartnerWithExplicitCoverageOnly) {
+    if (existingPartnerError) return { ok: false };
+    if (existingPartner) return { ok: false, blocked: 'existing_partner' };
+    const { error: coverageError } = await supabase
+      .from('payments').select('payment_method, coverage_months').limit(0);
+    if (coverageError) return { ok: false, blocked: 'coverage_unavailable' };
+  }
 
   // Renewal receipts keep the partner's stored company as donor of record
   // (partnership started as a company stays a company unless changed later).
@@ -251,6 +262,7 @@ export async function recordZeffyChaiPartnerPayment(
   let { error: paymentError } = await supabase.from('payments').insert(paymentRow);
   if (
     paymentError &&
+    !options.newPartnerWithExplicitCoverageOnly &&
     /payment_method|coverage_months|schema cache|column/i.test(paymentError.message)
   ) {
     delete paymentRow.payment_method;

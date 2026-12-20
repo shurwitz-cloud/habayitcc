@@ -235,6 +235,8 @@ export interface Payment {
   payment_method?: string | null;
   /** Chai months this payment covers (default 1). */
   coverage_months?: number | null;
+  /** Start of prepaid Chai coverage; paid_at remains the actual payment date. */
+  coverage_starts_at?: string | null;
   status: PaymentStatus;
   paid_at: string | null;
   created_at: string;

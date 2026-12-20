@@ -77,7 +77,8 @@ export function paymentCoversThrough(p: {
   paid_at?: string | null;
   created_at: string;
   coverage_months?: number | null;
+  coverage_starts_at?: string | null;
 }): Date {
-  const start = p.paid_at || p.created_at;
+  const start = p.coverage_starts_at || p.paid_at || p.created_at;
   return addCalendarMonths(start, coverageMonthsOf(p));
 }

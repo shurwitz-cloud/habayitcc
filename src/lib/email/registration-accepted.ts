@@ -1,8 +1,24 @@
+import { getHebrewAdventureCalendar } from './hebrew-adventure-calendar';
 import { buildEmailHtml, emailButton, getSiteUrl, sendEmail } from '@/lib/email/client';
-import { HEBREW_ADVENTURE_NAME, HEBREW_ADVENTURE_PATH } from '@/lib/programs/names';
+import { HEBREW_ADVENTURE_NAME, HEBREW_ADVENTURE_PATH, HEBREW_ADVENTURE_SLUG } from '@/lib/programs/names';
 import { formatUsd } from '@/lib/programs/hebrew-adventure-billing';
 
+export type RegistrationWelcomeResult = 'sent' | 'calendar_missing' | 'recipient_missing' | 'not_sent';
+
+// The primary-contact field must hold one bare email address, not a display name or recipient list.
+function getSingleWelcomeAddress(value: string): string | null {
+  const address = value.trim();
+  if (/[\x00-\x1f\x7f]/.test(value) || address.length > 254) return null;
+  const [local, domain, extra] = address.split('@');
+  if (extra !== undefined || !local || local.length > 64 || !domain) return null;
+  if (!/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$/.test(local) || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return null;
+  if (!/^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(domain)) return null;
+  return address;
+}
+
 export async function sendRegistrationAcceptedEmail(input: {
+  programSlug: string;
+  term: string | null;
   to: string;
   parentFirstName: string;
   childNames: string[];
@@ -16,7 +32,16 @@ export async function sendRegistrationAcceptedEmail(input: {
   offlinePaymentMethod?: string | null;
   /** Accepted now; payment will be recorded later (check/Zelle/etc.). */
   paymentDeferred?: boolean;
-}): Promise<boolean> {
+}): Promise<RegistrationWelcomeResult> {
+  const isHebrewAdventure = input.programSlug === HEBREW_ADVENTURE_SLUG;
+  let recipient = input.to;
+  if (isHebrewAdventure) {
+    const address = getSingleWelcomeAddress(input.to);
+    if (!address) return 'recipient_missing';
+    recipient = address;
+  }
+  const calendar = isHebrewAdventure ? await getHebrewAdventureCalendar(input.term) : null;
+  if (isHebrewAdventure && !calendar) return 'calendar_missing';
   const programName = input.programName ?? HEBREW_ADVENTURE_NAME;
   const programPath = input.programPath ?? HEBREW_ADVENTURE_PATH;
   const offline = (input.offlinePaymentMethod || '').trim();
@@ -72,13 +97,21 @@ export async function sendRegistrationAcceptedEmail(input: {
     <p>
       We&apos;ll keep you updated with the schedule and other details closer to the start.
     </p>
+    ${calendar ? '<p>Please see the attached Hebrew Adventure calendar.</p>' : ''}
     <p style="margin-top:20px;">We look forward to a wonderful year together.</p>
     ${emailButton(`${getSiteUrl()}${programPath}`, 'Program details')}
   `);
 
-  return sendEmail({
-    to: input.to,
-    subject: `${programName} registration accepted`,
-    html,
-  });
+  try {
+    const sent = await sendEmail({
+      to: recipient,
+      subject: `${programName} registration accepted`,
+      html,
+      ...(calendar ? { attachments: [calendar] } : {}),
+    });
+    return sent ? 'sent' : 'not_sent';
+  } catch (error) {
+    if (!isHebrewAdventure) throw error;
+    return 'not_sent';
+  }
 }

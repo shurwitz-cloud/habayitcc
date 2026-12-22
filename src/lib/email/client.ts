@@ -1,4 +1,4 @@
-import { Resend } from 'resend';
+import { Resend, type CreateEmailOptions } from 'resend';
 
 let resendClient: Resend | null = null;
 
@@ -63,6 +63,7 @@ export interface SendEmailInput {
   replyTo?: string;
   from?: string;
   bcc?: string | string[];
+  attachments?: CreateEmailOptions['attachments'];
 }
 
 export async function sendEmail(input: SendEmailInput): Promise<boolean> {
@@ -83,6 +84,7 @@ export async function sendEmail(input: SendEmailInput): Promise<boolean> {
       html: string;
       replyTo?: string;
       bcc?: string | string[];
+      attachments?: CreateEmailOptions['attachments'];
     } = {
       from,
       to: input.to,
@@ -91,6 +93,7 @@ export async function sendEmail(input: SendEmailInput): Promise<boolean> {
     };
     if (input.replyTo) payload.replyTo = input.replyTo;
     if (input.bcc) payload.bcc = input.bcc;
+    if (input.attachments?.length) payload.attachments = input.attachments;
 
     const { error } = await resend.emails.send(payload);
 

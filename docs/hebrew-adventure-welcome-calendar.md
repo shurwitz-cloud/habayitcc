@@ -1,0 +1,11 @@
+# Hebrew Adventure welcome calendar
+
+The three admin acceptance options keep their existing acceptance and billing behavior. The welcome email for Hebrew Adventure attaches the JPEG for the accepted registration term and points to the attachment. Achim, BMX and Bloom welcome emails are unchanged. This change does not add event access codes to automatic email.
+
+Before deployment, create a **private** Supabase Storage bucket named `hebrew-adventure-mail-assets`. Allow only JPEG files up to 2 MB and do not grant access to anonymous or ordinary signed-in browser clients. Use the protected project administration console to upload the approved family calendar as `2026-2027/hebrew-adventure-calendar.jpg`. Keep the original image out of Git and public web folders. Independently open the uploaded image as an administrator, check the school year and compare its bytes to the approved original. Then verify an isolated preview for all three acceptance options and a non-Hebrew Adventure program with fake recipients and a fake mail transport only. No real acceptance, charges or mail are needed for a preview.
+
+Before opening the next school year's registration, repeat the upload in the matching `YYYY-YYYY` folder; don't replace a previous term's calendar or reuse it under another term. Approve the current year artwork and the next deployment separately. The server uses the existing service-role storage client; the browser and family receive neither the storage object URL nor credentials.
+
+The welcome goes only to the family's single primary-contact address. Missing, ambiguous or malformed addresses withhold the welcome and do not change acceptance or billing. If the term is missing, differs among newly accepted registrations, or the matching image is missing, unavailable, too large, or not a JPEG, the welcome is withheld. The admin sees that it was not sent; the original acceptance and payment results still stand. For an unconfirmed provider result, first check the sent log. Once the right image is available, send the welcome separately via an approved attachment-capable mailbox. Do not repeat acceptance or payment, including to retry a welcome. This change does not schedule retries or resend older welcomes.
+
+Local fixture check: `node --test tests/hebrew-adventure-welcome.test.cjs`.

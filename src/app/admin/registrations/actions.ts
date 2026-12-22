@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { requireCapability } from '@/lib/admin/auth';
-import { sendRegistrationAcceptedEmail } from '@/lib/email/registration-accepted';
+import { sendRegistrationAcceptedEmail, type RegistrationWelcomeResult } from '@/lib/email/registration-accepted';
 import {
   getAchimFamilyTuitionBilling,
   resolveAchimPaymentMethod,
@@ -104,6 +104,22 @@ function programMeta(slug: string) {
     return { name: BLOOM_NAME, path: BLOOM_PATH };
   }
   return { name: HEBREW_ADVENTURE_NAME, path: HEBREW_ADVENTURE_PATH };
+}
+
+function sharedWelcomeTerm(registrations: Array<{ term: string | null }>): string | null {
+  const term = registrations[0]?.term ?? null;
+  return term && registrations.every((registration) => registration.term === term) ? term : null;
+}
+
+function welcomeNotice(programSlug: string, result: RegistrationWelcomeResult): string {
+  if (programSlug !== HEBREW_ADVENTURE_SLUG || result === 'sent') return '';
+  if (result === 'recipient_missing') {
+    return ' Welcome email was not sent: this family’s primary contact does not have one usable email address on file. Verify the address before sending separately; do not repeat acceptance or payment.';
+  }
+  if (result === 'calendar_missing') {
+    return ' Welcome email was not sent: this registration does not have a verified calendar for its term. Send the welcome separately once the correct calendar is available; do not repeat acceptance or payment.';
+  }
+  return ' Welcome email was not confirmed. Check Sent mail before sending it separately; do not repeat acceptance or payment.';
 }
 
 function familyTuitionBilling(input: {
@@ -498,7 +514,9 @@ export async function acceptAndChargeFamily(
         return `${c.first_name} ${c.last_name}`;
       }) ?? [];
 
-    await sendRegistrationAcceptedEmail({
+    const welcome = await sendRegistrationAcceptedEmail({
+      programSlug,
+      term: sharedWelcomeTerm(regs),
       to: parentEmail,
       parentFirstName: parent?.first_name ?? 'there',
       childNames,
@@ -527,7 +545,7 @@ export async function acceptAndChargeFamily(
 
     return {
       success: true,
-      message: `Charged $${formatUsd(first.amount)} (payment 1 of ${billing.installments.length}).${statusNote}`,
+      message: `Charged $${formatUsd(first.amount)} (payment 1 of ${billing.installments.length}).${statusNote}${welcomeNotice(programSlug, welcome)}`,
     };
   } catch (err) {
     console.error('acceptAndChargeFamily error:', err);
@@ -663,8 +681,11 @@ export async function acceptFamilyOnly(
         return `${c.first_name} ${c.last_name}`;
       }) ?? [];
 
+    let welcome: RegistrationWelcomeResult = 'recipient_missing';
     if (parentEmail) {
-      await sendRegistrationAcceptedEmail({
+      welcome = await sendRegistrationAcceptedEmail({
+        programSlug,
+        term: sharedWelcomeTerm(regs),
         to: parentEmail,
         parentFirstName: parent?.first_name ?? 'there',
         childNames,
@@ -690,7 +711,7 @@ export async function acceptFamilyOnly(
 
     return {
       success: true,
-      message: `Accepted without charging. Payment 1 ($${formatUsd(first.amount)}) is listed under Scheduled — use “Record payment” when the check/Zelle/etc. arrives.`,
+      message: `Accepted without charging. Payment 1 ($${formatUsd(first.amount)}) is listed under Scheduled — use “Record payment” when the check/Zelle/etc. arrives.${welcomeNotice(programSlug, welcome)}`,
     };
   } catch (err) {
     console.error('acceptFamilyOnly error:', err);
@@ -868,8 +889,11 @@ export async function acceptFamilyOffline(
         return `${c.first_name} ${c.last_name}`;
       }) ?? [];
 
+    let welcome: RegistrationWelcomeResult = 'recipient_missing';
     if (parentEmail) {
-      await sendRegistrationAcceptedEmail({
+      welcome = await sendRegistrationAcceptedEmail({
+        programSlug,
+        term: sharedWelcomeTerm(regs),
         to: parentEmail,
         parentFirstName: parent?.first_name ?? 'there',
         childNames,
@@ -895,7 +919,7 @@ export async function acceptFamilyOffline(
 
     return {
       success: true,
-      message: `Accepted offline via ${methodLabel}. Recorded $${formatUsd(amountPaid)} (payment 1 of ${billing.installments.length})${waiveCardFee ? ' — card fee waived' : ''}. No Stripe charge.`,
+      message: `Accepted offline via ${methodLabel}. Recorded $${formatUsd(amountPaid)} (payment 1 of ${billing.installments.length})${waiveCardFee ? ' — card fee waived' : ''}. No Stripe charge.${welcomeNotice(programSlug, welcome)}`,
     };
   } catch (err) {
     console.error('acceptFamilyOffline error:', err);

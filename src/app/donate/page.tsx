@@ -3,6 +3,7 @@ import { Footer } from '@/components/layout/Footer';
 import { Section } from '@/components/sections/Section';
 import { DonateCheckout } from './DonateCheckout';
 import { DonateHero } from './DonateHero';
+import { OtherGivingOptions } from './OtherGivingOptions';
 
 export default function DonatePage() {
   return (
@@ -12,6 +13,7 @@ export default function DonatePage() {
         <DonateHero />
         <Section background="white">
           <DonateCheckout />
+          <OtherGivingOptions />
         </Section>
       </main>
       <Footer />
